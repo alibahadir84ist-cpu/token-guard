@@ -1,0 +1,662 @@
+/**
+ * Deterministic risk rules. Each rule turns facts into one Finding with its sources, the configured
+ * threshold that matched, and notes for the report. Every tuning number comes from RiskConfig.
+ */
+import { ENDPOINTS } from '../coingecko/endpoints';
+import {
+  TOP_HOLDERS_COUNT,
+  type RawTokenSnapshot,
+  type SectionResult,
+} from '../coingecko/snapshot';
+import type { RiskConfig, RuleSettings, StepTable, ValueFloors } from './config';
+import {
+  HOURS_PER_DAY,
+  MS_PER_HOUR,
+  MS_PER_SECOND,
+  exitPools,
+  summarizeTrades,
+  toNumber,
+  type IssuerControl,
+  type PoolFact,
+} from './facts';
+import type {
+  Finding,
+  Note,
+  NoteScalar,
+  RuleId,
+  SourceRef,
+  UnknownReason,
+} from './types';
+
+export interface RuleContext {
+  snapshot: RawTokenSnapshot;
+  config: RiskConfig;
+  now: Date;
+  /** null when the token pools section is unavailable. */
+  pools: PoolFact[] | null;
+  /** The pool with the highest exit liquidity, if any. */
+  reference: PoolFact | null;
+  issuer: IssuerControl;
+}
+
+/** First matching step of a table, with a readable label of the threshold that matched. */
+export function matchStep(
+  value: number,
+  table: StepTable,
+): { level: number; label: string } | null {
+  for (const step of table.steps) {
+    const hit = table.compare === 'below' ? value < step.threshold : value >= step.threshold;
+    if (hit) {
+      return {
+        level: step.level,
+        label: `${table.compare} ${step.threshold} ${table.unit} -> ${step.level}`,
+      };
+    }
+  }
+  return null;
+}
+
+interface Outcome {
+  level: number | null;
+  /** Overrides the status derived from the level (used for "info"). */
+  info?: boolean;
+  threshold?: string | null;
+  measured?: Record<string, NoteScalar>;
+  sources?: SourceRef[];
+  notes?: Note[];
+  unknownReason?: UnknownReason;
+  /** Set by rules whose floor depends on a measured value rather than on the level. */
+  floor?: Finding['floor'];
+  /** Overrides the configured weight (e.g. trades that only support another source). */
+  weight?: number;
+}
+
+function finding(ruleId: RuleId, settings: RuleSettings, outcome: Outcome): Finding {
+  const { level } = outcome;
+  const status =
+    level === null ? 'unknown' : outcome.info ? 'info' : level > 0 ? 'risk' : 'ok';
+  const levelFloor = settings.floor
+    ? {
+        minScore: settings.floor.minScore,
+        triggered: status === 'risk' && level !== null && level >= settings.floor.minLevel,
+        reason: settings.floor.reason,
+      }
+    : null;
+  const floor = outcome.floor !== undefined ? outcome.floor : levelFloor;
+  const weight = outcome.weight ?? settings.weight;
+  return {
+    ruleId,
+    extra: settings.extra,
+    status,
+    level,
+    weight,
+    points: level === null ? null : weight * level,
+    measured: outcome.measured ?? {},
+    threshold: outcome.threshold ?? null,
+    floor,
+    sources: outcome.sources ?? [],
+    notes: outcome.notes ?? [],
+    ...(outcome.unknownReason ? { unknownReason: outcome.unknownReason } : {}),
+  };
+}
+
+function source(section: SectionResult<unknown>, fields: string[]): SourceRef {
+  return { endpointId: section.endpointId, path: section.path, fields };
+}
+
+/** Level from a table, or 0 when no step matches (data present, no risk found). */
+function levelFrom(value: number, table: StepTable): { level: number; threshold: string | null } {
+  const step = matchStep(value, table);
+  return step ? { level: step.level, threshold: step.label } : { level: 0, threshold: null };
+}
+
+function unknown(reason: UnknownReason, sources: SourceRef[], notes: Note[] = []): Outcome {
+  return { level: null, unknownReason: reason, sources, notes };
+}
+
+function poolScanNotes(snapshot: RawTokenSnapshot): Note[] {
+  const { topPools } = snapshot.sections;
+  if (topPools.status !== 'ok' || topPools.data.complete) return [];
+  return [
+    {
+      code: 'POOL_SCAN_INCOMPLETE',
+      params: {
+        poolsScanned: topPools.data.pools.length,
+        pagesFetched: topPools.data.pagesFetched,
+        stopReason: topPools.data.stoppedEarly?.reason ?? null,
+      },
+    },
+  ];
+}
+
+/** Most pools a note lists by name; the note also carries the full count. */
+const MAX_POOLS_LISTED = 10;
+
+function poolList(pools: readonly PoolFact[]) {
+  return [...pools]
+    .sort((a, b) => (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0))
+    .slice(0, MAX_POOLS_LISTED)
+    .map((pool) => ({
+      name: pool.name,
+      address: pool.address,
+      counterpartMint: pool.counterpartMint,
+      reserveUsd: pool.reserveUsd,
+      volumeH24Usd: pool.volumeH24Usd,
+    }));
+}
+
+/** Exit liquidity: sum of the trusted counterpart side over the pools where it is known. */
+export function exitLiquidityUsd(pools: readonly PoolFact[]): number {
+  return pools.reduce(
+    (sum, pool) => (pool.exit === 'counted' && pool.exitLiquidityUsd !== null ? sum + pool.exitLiquidityUsd : sum),
+    0,
+  );
+}
+
+const COMPOSITION_FIELDS = ['base_token_liquidity_usd', 'quote_token_liquidity_usd'];
+
+function exitLiquidity(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.exitLiquidity;
+  const { topPools, poolComposition } = ctx.snapshot.sections;
+  const sources = [
+    source(topPools, ['relationships.base_token', 'relationships.quote_token', 'reserve_in_usd']),
+    source(poolComposition, COMPOSITION_FIELDS),
+  ];
+  // Unknown exit liquidity could hide the strongest floor: the top of the range must reach it.
+  const unknownFloor = valueFloor(null, settings.exitFloors);
+  if (topPools.status !== 'ok' || ctx.pools === null) {
+    return finding('exitLiquidity', settings, {
+      ...unknown(reasonOf(topPools), sources),
+      floor: unknownFloor,
+    });
+  }
+  const trustedQuotes = ctx.config.exitLiquidity.trustedQuoteTokens.map((q) => q.symbol).join(', ');
+  const paired = exitPools(ctx.pools);
+  const counted = paired.filter((pool) => pool.exit === 'counted');
+  const missing = paired.filter((pool) => pool.exit === 'composition_missing');
+  const notCounted = ctx.pools.filter((pool) => pool.exit === 'untrusted_pair' || pool.exit === 'unknown_side');
+
+  const notes: Note[] = [
+    { code: 'EXIT_LIQUIDITY_DEFINITION', params: { trustedQuotes } },
+    ...poolScanNotes(ctx.snapshot),
+  ];
+  if (notCounted.length > 0) {
+    notes.push({
+      code: 'POOLS_NOT_COUNTED',
+      params: { count: notCounted.length, largest: poolList(notCounted) },
+    });
+  }
+  if (missing.length > 0) {
+    notes.push({
+      code: 'EXIT_LIQUIDITY_PARTIAL',
+      params: {
+        poolsWithoutComposition: missing.length,
+        reason: poolComposition.status === 'unavailable' ? poolComposition.reason : 'not_returned',
+      },
+    });
+  }
+  const measured = {
+    poolsScanned: ctx.pools.length,
+    trustedPairPools: paired.length,
+    poolsCounted: counted.length,
+    poolsWithoutComposition: missing.length,
+    poolsNotCounted: notCounted.length,
+  };
+  // Trusted-pair pools exist but none has a known composition: unknown, never a guess.
+  if (paired.length > 0 && counted.length === 0) {
+    return finding('exitLiquidity', settings, {
+      ...unknown(reasonOf(poolComposition), sources, notes),
+      measured,
+      floor: unknownFloor,
+    });
+  }
+  // No pool against a trusted quote token at all is a measurement: there is no exit to count.
+  const total = exitLiquidityUsd(counted);
+  const { level, threshold } = levelFrom(total, settings.table);
+  let floor = valueFloor(total, settings.exitFloors);
+  // Nothing was pulled when there never was a trusted pair: same floor, accurate reason.
+  if (floor?.triggered && paired.length === 0) floor = { ...floor, reason: settings.noTrustedPairReason };
+  return finding('exitLiquidity', settings, {
+    level,
+    threshold,
+    floor,
+    measured: {
+      exitLiquidityUsd: total,
+      ...measured,
+      referencePoolName: ctx.reference?.name ?? null,
+      referencePoolAddress: ctx.reference?.address ?? null,
+    },
+    sources,
+    notes,
+  });
+}
+
+/**
+ * Floor from a measured value: the first step whose `below` the value is under. When the value is
+ * unknown (or no step matches) the strongest step is returned untriggered: an unknown value could
+ * hide it, so it lifts the top of the range.
+ */
+export function valueFloor(value: number | null, floors: ValueFloors): Finding['floor'] {
+  if (value !== null) {
+    const step = floors.steps.find((candidate) => value < candidate.below);
+    if (step) return { minScore: step.minScore, triggered: true, reason: step.reason };
+  }
+  let strongest: ValueFloors['steps'][number] | null = null;
+  for (const step of floors.steps) {
+    if (!strongest || step.minScore > strongest.minScore) strongest = step;
+  }
+  return strongest ? { minScore: strongest.minScore, triggered: false, reason: strongest.reason } : null;
+}
+
+function poolAge(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.poolAge;
+  const { topPools } = ctx.snapshot.sections;
+  const sources = [source(topPools, ['pool_created_at'])];
+  const unknownFloor = valueFloor(null, settings.ageFloors);
+  if (topPools.status !== 'ok' || ctx.pools === null) {
+    return finding('poolAge', settings, { ...unknown(reasonOf(topPools), sources), floor: unknownFloor });
+  }
+  // Every scanned pool counts here, including ones left out of exit liquidity: a pool holding the
+  // token cannot be older than the token, so the oldest one is a valid lower bound.
+  let oldest: PoolFact | null = null;
+  for (const pool of ctx.pools) {
+    if (pool.createdAt === null) continue;
+    if (!oldest || Date.parse(pool.createdAt) < Date.parse(oldest.createdAt ?? '')) oldest = pool;
+  }
+  if (!oldest?.createdAt) {
+    return finding('poolAge', settings, {
+      ...unknown('missing_field', sources, poolScanNotes(ctx.snapshot)),
+      floor: unknownFloor,
+    });
+  }
+  const ageDays =
+    (ctx.now.getTime() - Date.parse(oldest.createdAt)) / MS_PER_HOUR / HOURS_PER_DAY;
+  const { level, threshold } = levelFrom(ageDays, settings.table);
+  return finding('poolAge', settings, {
+    level,
+    threshold,
+    floor: valueFloor(ageDays, settings.ageFloors),
+    measured: {
+      ageDays,
+      oldestPoolCreatedAt: oldest.createdAt,
+      oldestPoolName: oldest.name,
+      oldestPoolAddress: oldest.address,
+      poolsScanned: ctx.pools.length,
+    },
+    sources,
+    notes: [
+      ...poolScanNotes(ctx.snapshot),
+      {
+        code: 'AGE_IS_LOWER_BOUND',
+        params: { poolsScanned: ctx.pools.length, scanComplete: topPools.data.complete },
+      },
+    ],
+  });
+}
+
+function authority(
+  ruleId: 'mintAuthority' | 'freezeAuthority',
+  field: 'mint_authority' | 'freeze_authority',
+  ctx: RuleContext,
+): Finding {
+  const settings = ctx.config.rules[ruleId];
+  const { tokenInfo, coinData } = ctx.snapshot.sections;
+  const sources = [source(tokenInfo, [field])];
+  if (tokenInfo.status !== 'ok') {
+    return finding(ruleId, settings, unknown(tokenInfo.reason, sources));
+  }
+  const value = tokenInfo.data.data.attributes[field];
+  if (value === 'no') {
+    return finding(ruleId, settings, { level: 0, measured: { [field]: value }, sources });
+  }
+  if (value !== 'yes') {
+    return finding(ruleId, settings, {
+      ...unknown('missing_field', sources),
+      measured: { [field]: value ?? null },
+    });
+  }
+
+  const issuerSources = [
+    source(tokenInfo, [field, 'coingecko_coin_id', 'gt_verified']),
+    source(coinData, ['categories']),
+  ];
+  const { issuer } = ctx;
+  if (issuer.status === 'controlled') {
+    return finding(ruleId, settings, {
+      level: ctx.config.issuerControl.issuerControlledLevel,
+      info: true,
+      measured: { [field]: value, issuerCategory: issuer.matchedCategory },
+      sources: issuerSources,
+      notes: [
+        {
+          code: 'ISSUER_CONTROLLED',
+          params: { authority: field, category: issuer.matchedCategory, gtVerified: issuer.gtVerified },
+        },
+      ],
+    });
+  }
+  // Open authority without a known issuer: risk. If the issuer check itself failed, stay
+  // conservative (still risk) and say so: missing data must never make a token look safer.
+  return finding(ruleId, settings, {
+    level: settings.openLevel,
+    measured: {
+      [field]: value,
+      issuerCheck: issuer.status === 'unknown' ? `unknown:${issuer.reason}` : issuer.reason,
+    },
+    sources: issuerSources,
+    notes:
+      issuer.status === 'unknown'
+        ? [{ code: 'ISSUER_STATUS_UNKNOWN', params: { reason: issuer.reason } }]
+        : [],
+  });
+}
+
+function holderConcentration(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.holderConcentration;
+  const { tokenInfo, topHolders } = ctx.snapshot.sections;
+  const infoTop10 =
+    tokenInfo.status === 'ok'
+      ? toNumber(tokenInfo.data.data.attributes.holders?.distribution_percentage?.top_10)
+      : null;
+  const holders = topHolders.status === 'ok' ? (topHolders.data.data.attributes.holders ?? []) : [];
+  const top10 = holders.slice(0, TOP_HOLDERS_COUNT);
+  const holderPercents = top10.map((holder) => toNumber(holder.percentage));
+  const topHoldersSum =
+    top10.length > 0 && holderPercents.every((p) => p !== null)
+      ? holderPercents.reduce<number>((sum, p) => sum + (p ?? 0), 0)
+      : null;
+
+  const caveat: Note = { code: 'TOP_HOLDERS_MAY_BE_EXCHANGES_OR_POOLS' };
+  const value = infoTop10 ?? topHoldersSum;
+  if (value === null) {
+    return finding(
+      'holderConcentration',
+      settings,
+      unknown(tokenInfo.status === 'ok' ? 'missing_field' : tokenInfo.reason, [
+        source(tokenInfo, ['holders.distribution_percentage.top_10']),
+        source(topHolders, ['holders[].percentage']),
+      ]),
+    );
+  }
+  const notes: Note[] = [caveat];
+  const sources: SourceRef[] = [];
+  if (infoTop10 !== null) {
+    sources.push(source(tokenInfo, ['holders.distribution_percentage.top_10']));
+  } else {
+    notes.push({ code: 'HOLDERS_FROM_TOP_HOLDERS' });
+  }
+  // `label` is deliberately ignored: it is unreliable (null for every top USDC holder).
+  if (topHoldersSum !== null) sources.push(source(topHolders, ['holders[].percentage']));
+  const { level, threshold } = levelFrom(value, settings.table);
+  return finding('holderConcentration', settings, {
+    level,
+    threshold,
+    measured: { top10Percent: value, tokenInfoTop10Percent: infoTop10, topHoldersSumPercent: topHoldersSum },
+    sources,
+    notes,
+  });
+}
+
+function sellPressureTrades(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.sellPressureTrades;
+  const { tokenTrades } = ctx.snapshot.sections;
+  const sources = [
+    source(tokenTrades, [
+      'from_token_address',
+      'to_token_address',
+      'volume_in_usd',
+      'block_timestamp',
+      'is_anomalous',
+    ]),
+  ];
+  if (tokenTrades.status !== 'ok') {
+    return finding('sellPressureTrades', settings, unknown(tokenTrades.reason, sources));
+  }
+  const flow = summarizeTrades(
+    (tokenTrades.data.data ?? []).map((trade) => trade.attributes),
+    ctx.snapshot.address,
+  );
+  const windowSeconds =
+    flow.oldest && flow.newest
+      ? (Date.parse(flow.newest) - Date.parse(flow.oldest)) / MS_PER_SECOND
+      : null;
+  const notes: Note[] = [
+    {
+      code: 'TRADES_WINDOW',
+      params: {
+        from: flow.oldest,
+        to: flow.newest,
+        seconds: windowSeconds,
+        trades: flow.buyCount + flow.sellCount,
+      },
+    },
+  ];
+  if (flow.anomalousSkipped > 0) {
+    notes.push({ code: 'ANOMALOUS_TRADES_SKIPPED', params: { count: flow.anomalousSkipped } });
+  }
+  // A short window (busy token) makes the 24h pool counts the main source; trades only support.
+  const shortWindow = windowSeconds !== null && windowSeconds < settings.shortWindow.belowSeconds;
+  const weight = shortWindow ? settings.shortWindow.weight : settings.weight;
+  if (shortWindow) {
+    notes.push({
+      code: 'TRADES_SUPPORTING_ONLY',
+      params: { windowSeconds, minWindowSeconds: settings.shortWindow.belowSeconds },
+    });
+  }
+  const measured = {
+    buyCount: flow.buyCount,
+    sellCount: flow.sellCount,
+    buyUsd: flow.buyUsd,
+    sellUsd: flow.sellUsd,
+    windowSeconds,
+  };
+  const totalUsd = flow.buyUsd + flow.sellUsd;
+  if (flow.buyCount + flow.sellCount < settings.minDirectionalTrades || totalUsd <= 0) {
+    return finding('sellPressureTrades', settings, {
+      ...unknown('insufficient_sample', sources, notes),
+      measured,
+      weight,
+    });
+  }
+  const sellShare = flow.sellUsd / totalUsd;
+  const { level, threshold } = levelFrom(sellShare, settings.table);
+  return finding('sellPressureTrades', settings, {
+    level,
+    threshold,
+    weight,
+    measured: { ...measured, sellShareUsd: sellShare },
+    sources,
+    notes,
+  });
+}
+
+function sellPressurePools(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.sellPressurePools;
+  const { topPools } = ctx.snapshot.sections;
+  const sources = [
+    source(topPools, ['transactions.h24.buys', 'transactions.h24.sells', 'relationships.base_token']),
+  ];
+  if (topPools.status !== 'ok' || ctx.pools === null) {
+    return finding('sellPressurePools', settings, unknown(reasonOf(topPools), sources));
+  }
+  // Only pools against a trusted quote token: wash-traded pairs carry fake transactions.
+  const pools = exitPools(ctx.pools).filter(
+    (pool) => pool.tokenBuysH24 !== null && pool.tokenSellsH24 !== null,
+  );
+  const buys = pools.reduce((sum, pool) => sum + (pool.tokenBuysH24 ?? 0), 0);
+  const sells = pools.reduce((sum, pool) => sum + (pool.tokenSellsH24 ?? 0), 0);
+  const notes: Note[] = [
+    ...poolScanNotes(ctx.snapshot),
+    {
+      code: 'POOL_COUNTS_WINDOW',
+      params: {
+        window: 'h24',
+        pools: pools.length,
+        quoteSidePools: pools.filter((pool) => pool.tokenSide === 'quote').length,
+        perspective: ENDPOINTS.topPools.poolFiguresPerspective,
+      },
+    },
+  ];
+  const measured = { buys, sells, pools: pools.length };
+  if (buys + sells < settings.minTransactions) {
+    return finding('sellPressurePools', settings, {
+      ...unknown('insufficient_sample', sources, notes),
+      measured,
+    });
+  }
+  const sellShare = sells / (buys + sells);
+  const { level, threshold } = levelFrom(sellShare, settings.table);
+  return finding('sellPressurePools', settings, {
+    level,
+    threshold,
+    measured: { ...measured, sellShareCount: sellShare },
+    sources,
+    notes,
+  });
+}
+
+function volumeToLiquidity(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.volumeToLiquidity;
+  const { topPools, poolComposition } = ctx.snapshot.sections;
+  const sources = [source(topPools, ['volume_usd.h24']), source(poolComposition, COMPOSITION_FIELDS)];
+  if (topPools.status !== 'ok' || ctx.pools === null) {
+    return finding('volumeToLiquidity', settings, unknown(reasonOf(topPools), sources));
+  }
+  // Numerator and denominator over the same pools: counted exit pools that report a volume.
+  const pools = ctx.pools.filter((pool) => pool.exit === 'counted' && pool.volumeH24Usd !== null);
+  const volume = pools.reduce((sum, pool) => sum + (pool.volumeH24Usd ?? 0), 0);
+  const liquidityUsd = exitLiquidityUsd(pools);
+  const measured = { volumeH24Usd: volume, exitLiquidityUsd: liquidityUsd, pools: pools.length };
+  if (pools.length === 0) {
+    const reason = exitPools(ctx.pools).length === 0 ? 'not_applicable' : reasonOf(poolComposition);
+    return finding('volumeToLiquidity', settings, { ...unknown(reason, sources), measured });
+  }
+  if (liquidityUsd <= 0) {
+    return finding('volumeToLiquidity', settings, { ...unknown('not_applicable', sources), measured });
+  }
+  const ratio = volume / liquidityUsd;
+  const high = matchStep(ratio, settings.high);
+  const low = high ? null : matchStep(ratio, settings.low);
+  const step = high ?? low;
+  return finding('volumeToLiquidity', settings, {
+    level: step?.level ?? 0,
+    threshold: step?.label ?? null,
+    measured: { ratio, ...measured },
+    sources,
+  });
+}
+
+function priceChange24h(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.priceChange24h;
+  const { topPools, poolComposition } = ctx.snapshot.sections;
+  const sources = [
+    source(topPools, ['price_change_percentage.h24']),
+    source(poolComposition, COMPOSITION_FIELDS),
+  ];
+  if (topPools.status !== 'ok' || ctx.pools === null) {
+    return finding('priceChange24h', settings, unknown(reasonOf(topPools), sources));
+  }
+  const pool = ctx.reference;
+  if (!pool) {
+    const reason = exitPools(ctx.pools).length === 0 ? 'not_applicable' : reasonOf(poolComposition);
+    return finding('priceChange24h', settings, unknown(reason, sources));
+  }
+  const notes: Note[] = [{ code: 'MEASURED_IN_POOL', params: { name: pool.name, address: pool.address } }];
+  if (pool.tokenPriceChangeH24 === null) {
+    return finding('priceChange24h', settings, unknown('missing_field', sources, notes));
+  }
+  const change = pool.tokenPriceChangeH24;
+  const { level, threshold } = levelFrom(Math.abs(change), settings.table);
+  return finding('priceChange24h', settings, {
+    level,
+    threshold,
+    measured: { priceChangePercent: change },
+    sources,
+    notes,
+  });
+}
+
+function gtScore(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.gtScore;
+  const { tokenInfo } = ctx.snapshot.sections;
+  const sources = [source(tokenInfo, ['gt_score'])];
+  if (tokenInfo.status !== 'ok') return finding('gtScore', settings, unknown(tokenInfo.reason, sources));
+  const score = toNumber(tokenInfo.data.data.attributes.gt_score);
+  if (score === null) return finding('gtScore', settings, unknown('missing_field', sources));
+  const { level, threshold } = levelFrom(score, settings.table);
+  return finding('gtScore', settings, { level, threshold, measured: { gtScore: score }, sources });
+}
+
+function communityReports(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.communityReports;
+  const { topPools } = ctx.snapshot.sections;
+  const sources = [source(topPools, ['community_sus_report', 'relationships.base_token'])];
+  if (topPools.status !== 'ok' || ctx.pools === null) {
+    return finding('communityReports', settings, unknown(reasonOf(topPools), sources));
+  }
+  // Reports are about a pool; only pools where the queried token is the base token speak for it.
+  let worst: PoolFact | null = null;
+  for (const pool of exitPools(ctx.pools)) {
+    if (pool.tokenSide !== 'base' || pool.communitySusReports === null) continue;
+    if (!worst || pool.communitySusReports > (worst.communitySusReports ?? 0)) worst = pool;
+  }
+  if (!worst || worst.communitySusReports === null) {
+    return finding('communityReports', settings, unknown('not_applicable', sources));
+  }
+  const { level, threshold } = levelFrom(worst.communitySusReports, settings.table);
+  return finding('communityReports', settings, {
+    level,
+    threshold,
+    measured: { susReports: worst.communitySusReports },
+    sources,
+    notes: [{ code: 'MEASURED_IN_POOL', params: { name: worst.name, address: worst.address } }],
+  });
+}
+
+function gtScoreDetails(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.gtScoreDetails;
+  const { tokenInfo } = ctx.snapshot.sections;
+  const sources = [source(tokenInfo, ['gt_score_details'])];
+  if (tokenInfo.status !== 'ok') {
+    return finding('gtScoreDetails', settings, unknown(tokenInfo.reason, sources));
+  }
+  const details = tokenInfo.data.data.attributes.gt_score_details ?? {};
+  const subScores: Record<string, NoteScalar> = {};
+  let lowCount = 0;
+  let known = 0;
+  for (const [name, raw] of Object.entries(details)) {
+    const value = toNumber(raw);
+    subScores[name] = value;
+    if (value === null) continue;
+    known++;
+    if (value < settings.lowSubscoreBelow) lowCount++;
+  }
+  if (known === 0) return finding('gtScoreDetails', settings, unknown('missing_field', sources));
+  const { level, threshold } = levelFrom(lowCount, settings.table);
+  return finding('gtScoreDetails', settings, {
+    level,
+    threshold,
+    measured: { lowSubScores: lowCount, ...subScores },
+    sources,
+  });
+}
+
+function reasonOf(section: SectionResult<unknown>): UnknownReason {
+  return section.status === 'unavailable' ? section.reason : 'missing_field';
+}
+
+/** Rules in report order. Keys must match RiskConfig['rules']. */
+export const RULES: { readonly [K in RuleId]: (ctx: RuleContext) => Finding } = {
+  exitLiquidity,
+  poolAge,
+  mintAuthority: (ctx) => authority('mintAuthority', 'mint_authority', ctx),
+  freezeAuthority: (ctx) => authority('freezeAuthority', 'freeze_authority', ctx),
+  holderConcentration,
+  sellPressureTrades,
+  sellPressurePools,
+  volumeToLiquidity,
+  priceChange24h,
+  gtScore,
+  communityReports,
+  gtScoreDetails,
+};

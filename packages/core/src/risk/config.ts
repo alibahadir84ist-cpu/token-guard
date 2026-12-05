@@ -1,0 +1,339 @@
+/**
+ * Token Guard risk configuration: the ONLY place that holds rule weights, thresholds and floors.
+ * Rule code reads every tuning number from here; the report shows which threshold matched,
+ * so every point of the score can be traced back to a line in this file.
+ */
+
+/** Ordered thresholds; the first step that matches sets the rule's risk level (0 = none, 1 = max). */
+export interface StepTable {
+  /** `below`: matches when value < threshold. `atLeast`: matches when value >= threshold. */
+  readonly compare: 'below' | 'atLeast';
+  readonly steps: ReadonlyArray<{ readonly threshold: number; readonly level: number }>;
+  /** Unit of the measured value, shown next to the matched threshold. */
+  readonly unit: string;
+}
+
+/** Why a floor lifted the score; the report generator turns it into TR/EN text. */
+export type FloorReason =
+  /** Exit liquidity is practically gone although trusted-pair pools exist ("likidite çekilmiş"). */
+  | 'LIQUIDITY_PULLED'
+  /** No pool is paired with a trusted quote token at all, so there is no exit to measure. */
+  | 'NO_TRUSTED_EXIT'
+  | 'LOW_EXIT_LIQUIDITY'
+  | 'OPEN_MINT_AUTHORITY'
+  | 'OPEN_FREEZE_AUTHORITY'
+  | 'VERY_NEW_TOKEN';
+
+/** When a rule's level reaches `minLevel`, the final score is at least `minScore`. */
+export interface ScoreFloor {
+  readonly minLevel: number;
+  readonly minScore: number;
+  readonly reason: FloorReason;
+}
+
+/**
+ * Floors set directly by a measured value. Steps go from the strongest (smallest `below`) up;
+ * the first step whose `below` the value is under applies, with its own reason.
+ */
+export interface ValueFloors {
+  readonly unit: string;
+  readonly steps: ReadonlyArray<{
+    readonly below: number;
+    readonly minScore: number;
+    readonly reason: FloorReason;
+  }>;
+}
+
+export interface RuleSettings {
+  readonly weight: number;
+  /** Extra signal (added beyond the original brief): starts with a low weight until validated. */
+  readonly extra: boolean;
+  readonly floor?: ScoreFloor;
+}
+
+export type RiskBand = 'low' | 'moderate' | 'high' | 'critical';
+
+export interface RiskConfig {
+  readonly version: string;
+  /** Highest first; a score gets the first band whose minScore it reaches. */
+  readonly bands: ReadonlyArray<{ readonly band: RiskBand; readonly minScore: number }>;
+  /** Upper bound for the weight of any extra signal (enforced by tests). */
+  readonly maxExtraWeight: number;
+  readonly exitLiquidity: {
+    /**
+     * Counterpart tokens a holder can sell into ("exit"). Only pools paired with one of these count,
+     * and only the counterpart side of their reserve. Matched by mint address, never by symbol
+     * (symbols can be copied). Each mint was checked with the token info endpoint.
+     */
+    readonly trustedQuoteTokens: ReadonlyArray<{ readonly symbol: string; readonly mint: string }>;
+  };
+  readonly issuerControl: {
+    /** CoinGecko category names (from /coins/{id}) marking an issuer-controlled asset. Case-insensitive regex sources. */
+    readonly issuerCategoryPatterns: readonly string[];
+    /** Category names that match an issuer pattern but are not issuer-controlled assets (e.g. "Stablecoin Issuer"). */
+    readonly issuerCategoryExceptions: readonly string[];
+    /** If any of the token's categories matches one of these, the exemption never applies. */
+    readonly disqualifyingCategoryPatterns: readonly string[];
+    /** Also require GeckoTerminal verification (`gt_verified`) for the exemption. */
+    readonly requireGtVerified: boolean;
+    /** Risk level of an open authority on an issuer-controlled token (reported as "info"). */
+    readonly issuerControlledLevel: number;
+  };
+  readonly rules: {
+    readonly exitLiquidity: RuleSettings & {
+      readonly table: StepTable;
+      readonly exitFloors: ValueFloors;
+      /** Reason shown instead of the matched step's when no trusted-pair pool exists at all. */
+      readonly noTrustedPairReason: FloorReason;
+    };
+    readonly poolAge: RuleSettings & { readonly table: StepTable; readonly ageFloors: ValueFloors };
+    readonly mintAuthority: RuleSettings & { readonly openLevel: number };
+    readonly freezeAuthority: RuleSettings & { readonly openLevel: number };
+    readonly holderConcentration: RuleSettings & { readonly table: StepTable };
+    readonly sellPressureTrades: RuleSettings & {
+      readonly minDirectionalTrades: number;
+      /**
+       * When the latest trades span less than `belowSeconds`, the 24h pool counts are the main
+       * sell-pressure source and the trades only support them, with this lower weight.
+       */
+      readonly shortWindow: { readonly belowSeconds: number; readonly weight: number };
+      readonly table: StepTable;
+    };
+    readonly sellPressurePools: RuleSettings & {
+      readonly minTransactions: number;
+      readonly table: StepTable;
+    };
+    readonly volumeToLiquidity: RuleSettings & { readonly high: StepTable; readonly low: StepTable };
+    readonly priceChange24h: RuleSettings & { readonly table: StepTable };
+    readonly gtScore: RuleSettings & { readonly table: StepTable };
+    readonly communityReports: RuleSettings & { readonly table: StepTable };
+    readonly gtScoreDetails: RuleSettings & {
+      readonly lowSubscoreBelow: number;
+      readonly table: StepTable;
+    };
+  };
+}
+
+export const RISK_CONFIG: RiskConfig = {
+  version: '2026-12-05.3',
+  bands: [
+    { band: 'critical', minScore: 75 },
+    { band: 'high', minScore: 50 },
+    { band: 'moderate', minScore: 25 },
+    { band: 'low', minScore: 0 },
+  ],
+  maxExtraWeight: 3,
+
+  exitLiquidity: {
+    trustedQuoteTokens: [
+      // Wrapped SOL (the mint every SOL-paired pool uses).
+      { symbol: 'SOL', mint: 'So11111111111111111111111111111111111111112' },
+      // Token info: symbol USDC, coingecko_coin_id "usd-coin", gt_verified true.
+      { symbol: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+      // Token info: symbol USDT, coingecko_coin_id "tether", gt_verified true (checked 2026-12-05).
+      { symbol: 'USDT', mint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' },
+      // Liquid staking SOL. Each mint checked both ways on 2026-12-05: token info gave the symbol,
+      // the coin id and gt_verified true, and /coins/{id} lists the same mint under platforms.solana.
+      // Coin id "jito-staked-sol".
+      { symbol: 'JitoSOL', mint: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn' },
+      // Coin id "blazestake-staked-sol".
+      { symbol: 'bSOL', mint: 'bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1' },
+      // Coin id "msol".
+      { symbol: 'mSOL', mint: 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So' },
+      // Coin id "jupiter-staked-sol".
+      { symbol: 'JupSOL', mint: 'jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v' },
+    ],
+  },
+
+  issuerControl: {
+    issuerCategoryPatterns: ['stablecoin', '^wrapped-tokens$', '^bridged[- ]', '^tokenized '],
+    issuerCategoryExceptions: ['issuer'],
+    disqualifyingCategoryPatterns: ['meme'],
+    requireGtVerified: true,
+    issuerControlledLevel: 0,
+  },
+
+  rules: {
+    // Exit liquidity: USD value of the trusted counterpart side (exitLiquidity.trustedQuoteTokens)
+    // summed over the token's pools. The token's own side is never counted, so an inflated pair
+    // price cannot add to it.
+    exitLiquidity: {
+      weight: 20,
+      extra: false,
+      table: {
+        compare: 'below',
+        unit: 'usd',
+        steps: [
+          { threshold: 10_000, level: 1 },
+          { threshold: 50_000, level: 0.75 },
+          { threshold: 250_000, level: 0.5 },
+          { threshold: 1_000_000, level: 0.25 },
+        ],
+      },
+      // Below 1,000 $ the exit is practically gone ("likidite çekilmiş"): at least 80, which is in
+      // the critical band ("çok yüksek risk"). Below 10,000 $: at least 50.
+      exitFloors: {
+        unit: 'usd',
+        steps: [
+          { below: 1_000, minScore: 80, reason: 'LIQUIDITY_PULLED' },
+          { below: 10_000, minScore: 50, reason: 'LOW_EXIT_LIQUIDITY' },
+        ],
+      },
+      noTrustedPairReason: 'NO_TRUSTED_EXIT',
+    },
+    // Age of the oldest pool_created_at among all scanned pools.
+    poolAge: {
+      weight: 15,
+      extra: false,
+      table: {
+        compare: 'below',
+        unit: 'days',
+        steps: [
+          { threshold: 1, level: 1 },
+          { threshold: 7, level: 0.75 },
+          { threshold: 30, level: 0.5 },
+          { threshold: 90, level: 0.25 },
+        ],
+      },
+      // "Very new token": a minimum score by age, whatever the other rules say.
+      ageFloors: {
+        unit: 'days',
+        steps: [
+          { below: 1, minScore: 50, reason: 'VERY_NEW_TOKEN' },
+          { below: 7, minScore: 30, reason: 'VERY_NEW_TOKEN' },
+        ],
+      },
+    },
+    mintAuthority: {
+      weight: 12,
+      extra: false,
+      openLevel: 1,
+      floor: { minLevel: 1, minScore: 50, reason: 'OPEN_MINT_AUTHORITY' },
+    },
+    freezeAuthority: {
+      weight: 12,
+      extra: false,
+      openLevel: 1,
+      floor: { minLevel: 1, minScore: 60, reason: 'OPEN_FREEZE_AUTHORITY' },
+    },
+    // Share of total supply held by the top 10 holders, in percent.
+    holderConcentration: {
+      weight: 15,
+      extra: false,
+      table: {
+        compare: 'atLeast',
+        unit: '%',
+        steps: [
+          { threshold: 80, level: 1 },
+          { threshold: 60, level: 0.75 },
+          { threshold: 40, level: 0.5 },
+          { threshold: 25, level: 0.25 },
+        ],
+      },
+    },
+    // Sell share of USD volume in the latest trades (direction from from/to token address).
+    sellPressureTrades: {
+      weight: 5,
+      extra: false,
+      minDirectionalTrades: 10,
+      // 300 trades can cover only seconds on a busy token: below 1 hour they only support.
+      shortWindow: { belowSeconds: 3_600, weight: 1 },
+      table: {
+        compare: 'atLeast',
+        unit: 'share',
+        steps: [
+          { threshold: 0.8, level: 1 },
+          { threshold: 0.65, level: 0.5 },
+        ],
+      },
+    },
+    // Sell share of 24h transaction counts across exit pools, in the queried token's perspective.
+    sellPressurePools: {
+      weight: 5,
+      extra: false,
+      minTransactions: 20,
+      table: {
+        compare: 'atLeast',
+        unit: 'share',
+        steps: [
+          { threshold: 0.7, level: 1 },
+          { threshold: 0.6, level: 0.5 },
+        ],
+      },
+    },
+    // 24h volume / exit liquidity over the same exit pools: very high suggests wash trading,
+    // very low an inactive market.
+    volumeToLiquidity: {
+      weight: 4,
+      extra: false,
+      high: {
+        compare: 'atLeast',
+        unit: 'ratio',
+        steps: [
+          { threshold: 50, level: 1 },
+          { threshold: 20, level: 0.5 },
+        ],
+      },
+      low: { compare: 'below', unit: 'ratio', steps: [{ threshold: 0.01, level: 0.5 }] },
+    },
+    // Absolute 24h price change of the queried token in the reference pool (highest exit liquidity).
+    priceChange24h: {
+      weight: 4,
+      extra: false,
+      table: {
+        compare: 'atLeast',
+        unit: '%',
+        steps: [
+          { threshold: 50, level: 1 },
+          { threshold: 25, level: 0.5 },
+          { threshold: 10, level: 0.25 },
+        ],
+      },
+    },
+    // CoinGecko / GeckoTerminal trust score (0-100).
+    gtScore: {
+      weight: 8,
+      extra: false,
+      table: {
+        compare: 'below',
+        unit: 'points',
+        steps: [
+          { threshold: 20, level: 1 },
+          { threshold: 40, level: 0.75 },
+          { threshold: 60, level: 0.5 },
+          { threshold: 75, level: 0.25 },
+        ],
+      },
+    },
+
+    // ---- Extra signals (low weight until validated on real data) ----
+    // Highest GeckoTerminal community "suspicious" report count among exit pools where the token is base.
+    communityReports: {
+      weight: 2,
+      extra: true,
+      table: {
+        compare: 'atLeast',
+        unit: 'reports',
+        steps: [
+          { threshold: 20, level: 1 },
+          { threshold: 5, level: 0.5 },
+        ],
+      },
+    },
+    // Number of GT score sub-scores below lowSubscoreBelow.
+    gtScoreDetails: {
+      weight: 2,
+      extra: true,
+      lowSubscoreBelow: 20,
+      table: {
+        compare: 'atLeast',
+        unit: 'sub-scores',
+        steps: [
+          { threshold: 3, level: 1 },
+          { threshold: 2, level: 0.5 },
+          { threshold: 1, level: 0.25 },
+        ],
+      },
+    },
+  },
+};

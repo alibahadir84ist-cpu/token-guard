@@ -1,0 +1,19 @@
+{
+  "name": "@token-guard/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Express API that holds the CoinGecko key and serves Token Guard reports.",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@token-guard/core": "^0.1.0",
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6"
+  }
+}
