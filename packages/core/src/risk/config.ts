@@ -3,6 +3,7 @@
  * Rule code reads every tuning number from here; the report shows which threshold matched,
  * so every point of the score can be traced back to a line in this file.
  */
+import type { ClientMode } from '../coingecko/client';
 
 /** Units of configured thresholds; the report generator words each one in the reader's language. */
 export type ThresholdUnit =
@@ -26,10 +27,12 @@ export interface StepTable {
 
 /** Why a floor lifted the score; the report generator turns it into TR/EN text. */
 export type FloorReason =
-  /** Exit liquidity is practically gone although trusted-pair pools exist ("likidite çekilmiş"). */
+  /** Exit liquidity is practically gone although active trusted-pair pools exist ("liquidity pulled"). */
   | 'LIQUIDITY_PULLED'
   /** No pool is paired with a trusted quote token at all, so there is no exit to measure. */
   | 'NO_TRUSTED_EXIT'
+  /** Trusted-pair pools exist, but none was traded in the last 24 hours, so none counts as an exit. */
+  | 'NO_ACTIVE_EXIT'
   | 'LOW_EXIT_LIQUIDITY'
   | 'OPEN_MINT_AUTHORITY'
   | 'OPEN_FREEZE_AUTHORITY'
@@ -70,6 +73,32 @@ export interface RiskConfig {
   readonly bands: ReadonlyArray<{ readonly band: RiskBand; readonly minScore: number }>;
   /** Upper bound for the weight of any extra signal (enforced by tests). */
   readonly maxExtraWeight: number;
+  /** What the short report summary shows; the details always show every finding. */
+  readonly summary: {
+    /** Below this confidence the summary says that some data is missing. */
+    readonly minConfidence: number;
+    /**
+     * Rules whose findings need technical background to read. The summary lists such a finding only
+     * when it changes the band, i.e. when the band would differ if the rule had found no risk.
+     */
+    readonly technicalRules: ReadonlyArray<keyof RiskConfig['rules']>;
+  };
+  /**
+   * The token pools scan. The endpoint lists pools traded in the last 24 hours ("active") before the
+   * rest (measured, not documented: docs/endpoints.md, Note 9), so the scan stops after the first
+   * page that holds an inactive pool, or at the page budget.
+   */
+  readonly poolScan: {
+    /** Page budget per client mode (20 pools a page). */
+    readonly maxPages: Readonly<Record<ClientMode, number>>;
+    /**
+     * A pool whose 24h volume (USD) is known and at most this is inactive: its reserve can be stale or
+     * one-sided, so it never counts as exit liquidity. A pool without a readable volume is not
+     * inactive but unknown: it is not counted either, does not stop the scan, and makes exit
+     * liquidity a lower bound.
+     */
+    readonly inactiveMaxVolumeUsd: number;
+  };
   readonly exitLiquidity: {
     /**
      * Counterpart tokens a holder can sell into ("exit"). Only pools paired with one of these count,
@@ -96,6 +125,8 @@ export interface RiskConfig {
       readonly exitFloors: ValueFloors;
       /** Reason shown instead of the matched step's when no trusted-pair pool exists at all. */
       readonly noTrustedPairReason: FloorReason;
+      /** Reason shown instead of the matched step's when every trusted-pair pool is inactive. */
+      readonly noActivePairReason: FloorReason;
     };
     readonly poolAge: RuleSettings & { readonly table: StepTable; readonly ageFloors: ValueFloors };
     readonly mintAuthority: RuleSettings & { readonly openLevel: number };
@@ -126,7 +157,7 @@ export interface RiskConfig {
 }
 
 export const RISK_CONFIG: RiskConfig = {
-  version: '2026-12-05.3',
+  version: '2026-12-05.5',
   bands: [
     { band: 'critical', minScore: 75 },
     { band: 'high', minScore: 50 },
@@ -134,6 +165,19 @@ export const RISK_CONFIG: RiskConfig = {
     { band: 'low', minScore: 0 },
   ],
   maxExtraWeight: 3,
+  summary: {
+    minConfidence: 0.8,
+    // GeckoTerminal's own scores and the volume/liquidity ratio need background to read.
+    technicalRules: ['gtScoreDetails', 'gtScore', 'volumeToLiquidity'],
+  },
+
+  poolScan: {
+    // Pro: measured on 2026-12-05, Bonk's active pools end on page 11 and JUP's on page 13, so 20 pages
+    // leave room; USDC has more active pools than that and stays a lower bound (far above every
+    // threshold). Keyless: 3 pages, because the public API is paced to a few calls a minute.
+    maxPages: { pro: 20, keyless: 3 },
+    inactiveMaxVolumeUsd: 0,
+  },
 
   exitLiquidity: {
     trustedQuoteTokens: [
@@ -166,8 +210,8 @@ export const RISK_CONFIG: RiskConfig = {
 
   rules: {
     // Exit liquidity: USD value of the trusted counterpart side (exitLiquidity.trustedQuoteTokens)
-    // summed over the token's pools. The token's own side is never counted, so an inflated pair
-    // price cannot add to it.
+    // summed over the token's active pools (poolScan). The token's own side is never counted, so an
+    // inflated pair price cannot add to it.
     exitLiquidity: {
       weight: 20,
       extra: false,
@@ -181,8 +225,8 @@ export const RISK_CONFIG: RiskConfig = {
           { threshold: 1_000_000, level: 0.25 },
         ],
       },
-      // Below 1,000 $ the exit is practically gone ("likidite çekilmiş"): at least 80, which is in
-      // the critical band ("çok yüksek risk"). Below 10,000 $: at least 50.
+      // Below 1,000 $ the exit is practically gone (LIQUIDITY_PULLED): at least 80, which is in the
+      // critical band ("very high risk"). Below 10,000 $: at least 50.
       exitFloors: {
         unit: 'usd',
         steps: [
@@ -191,6 +235,7 @@ export const RISK_CONFIG: RiskConfig = {
         ],
       },
       noTrustedPairReason: 'NO_TRUSTED_EXIT',
+      noActivePairReason: 'NO_ACTIVE_EXIT',
     },
     // Age of the oldest pool_created_at among all scanned pools.
     poolAge: {

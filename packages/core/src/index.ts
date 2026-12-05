@@ -4,6 +4,7 @@ export * from './coingecko/endpoints';
 export * from './coingecko/snapshot';
 export type * from './coingecko/types';
 export * from './solana/address';
+export * from './solana/rpc';
 export * from './env';
 export * from './report/format';
 export * from './report/glossary';

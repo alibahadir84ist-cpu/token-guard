@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createClientFromEnv, findRepoRoot, loadRootEnv } from '../src/env';
+import { createClientFromEnv, createSolanaRpcFromEnv, findRepoRoot, loadRootEnv } from '../src/env';
+import { SolanaRpcClient } from '../src/solana/rpc';
 
 const tempDirs: string[] = [];
 
@@ -42,5 +43,29 @@ describe('env loading', () => {
   it('builds a keyless client when the key is empty and a pro client when it is set', () => {
     expect(createClientFromEnv({ COINGECKO_API_KEY: '' }).mode).toBe('keyless');
     expect(createClientFromEnv({ COINGECKO_API_KEY: 'CG-test-not-a-real-key' }).mode).toBe('pro');
+  });
+});
+
+describe('Solana RPC from env', () => {
+  it('builds no RPC client when SOLANA_RPC_URL is empty or missing', () => {
+    expect(createSolanaRpcFromEnv({})).toBeNull();
+    expect(createSolanaRpcFromEnv({ SOLANA_RPC_URL: '   ' })).toBeNull();
+  });
+
+  it('builds an RPC client from an http(s) URL', () => {
+    const rpc = createSolanaRpcFromEnv({ SOLANA_RPC_URL: 'https://rpc.example.invalid/?api-key=test-not-a-real-key' });
+    expect(rpc).toBeInstanceOf(SolanaRpcClient);
+    // The URL lives in a private field: it does not show up when the client is serialized.
+    expect(JSON.stringify(rpc)).not.toContain('test-not-a-real-key');
+  });
+
+  it('refuses a malformed URL without quoting it', () => {
+    const run = () => createSolanaRpcFromEnv({ SOLANA_RPC_URL: 'not-a-url?api-key=test-not-a-real-key' });
+    expect(run).toThrow('SOLANA_RPC_URL must be an http(s) URL.');
+    try {
+      run();
+    } catch (error) {
+      expect(String(error)).not.toContain('test-not-a-real-key');
+    }
   });
 });

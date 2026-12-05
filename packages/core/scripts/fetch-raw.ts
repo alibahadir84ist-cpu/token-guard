@@ -10,6 +10,7 @@ import {
   ENDPOINTS,
   InvalidAddressError,
   createClientFromEnv,
+  createSolanaRpcFromEnv,
   fetchRawTokenSnapshot,
   loadRootEnv,
   type JsonApiResource,
@@ -43,7 +44,12 @@ async function main(): Promise<void> {
     );
   }
 
-  const snapshot = await fetchRawTokenSnapshot(client, address);
+  const solanaRpc = createSolanaRpcFromEnv();
+  if (!solanaRpc) {
+    console.warn('Note: SOLANA_RPC_URL is not set; an authority that CoinGecko leaves empty stays unknown.');
+  }
+
+  const snapshot = await fetchRawTokenSnapshot(client, address, { solanaRpc });
 
   if (asJson) {
     console.log(JSON.stringify(snapshot, null, 2));
@@ -92,8 +98,11 @@ function printSnapshot(snapshot: RawTokenSnapshot, baseUrl: string): void {
   });
 
   section('3. Top pools by token', sections.topPools, (res) => {
-    const { pools, pagesFetched, complete, stoppedEarly } = res.data;
-    field('pools scanned', `${pools.length} (${pagesFetched} pages, complete=${complete})`);
+    const { pools, pagesFetched, complete, activeComplete, stoppedEarly } = res.data;
+    field(
+      'pools scanned',
+      `${pools.length} (${pagesFetched} pages, complete=${complete}, activeComplete=${activeComplete})`,
+    );
     if (stoppedEarly) field('scan stopped', `${stoppedEarly.reason}: ${stoppedEarly.detail}`);
     pools.slice(0, MAX_POOLS_SHOWN).forEach((pool, index) => printPool(index + 1, pool));
     if (pools.length > MAX_POOLS_SHOWN) {
@@ -101,7 +110,7 @@ function printSnapshot(snapshot: RawTokenSnapshot, baseUrl: string): void {
     }
   });
 
-  section('4. Pool composition (pools paired with a trusted quote token)', sections.poolComposition, (res) => {
+  section('4. Pool composition (active pools paired with a trusted quote token)', sections.poolComposition, (res) => {
     const { pools, eligible, requested, complete, stoppedEarly } = res.data;
     field('pools', `${eligible} eligible, ${requested.length} requested, ${pools.length} returned (complete=${complete})`);
     if (stoppedEarly) field('stopped', `batch ${stoppedEarly.batch}: ${stoppedEarly.reason}`);
@@ -144,6 +153,13 @@ function printSnapshot(snapshot: RawTokenSnapshot, baseUrl: string): void {
     field('categories', (res.data.categories ?? []).join(', '));
   });
 
+  section('8. Mint account, Solana RPC (only when CoinGecko leaves an authority empty)', sections.mintAccount, (res) => {
+    field('token program', res.data.program);
+    field('mintAuthority', res.data.mintAuthority ?? 'none (removed)');
+    field('freezeAuthority', res.data.freezeAuthority ?? 'none (removed)');
+    field('slot', res.data.slot);
+  });
+
   console.log('');
   console.log(`${COINGECKO_ATTRIBUTION.text}: ${COINGECKO_ATTRIBUTION.url}`);
 }
@@ -156,7 +172,8 @@ function section<T>(
   const spec = Object.values(ENDPOINTS).find((endpoint) => endpoint.id === result.endpointId);
   console.log('');
   console.log(`== ${title}`);
-  console.log(`   GET ${result.path}${spec?.analystOnly ? '  [Analyst+]' : ''}`);
+  // CoinGecko sections are GET paths; the RPC section is a JSON-RPC method (its URL is never shown).
+  console.log(`   ${spec ? 'GET' : 'RPC'} ${result.path}${spec?.analystOnly ? '  [Analyst+]' : ''}`);
   if (result.status === 'unavailable' && result.reason === 'skipped') {
     console.log(`   SKIPPED: ${result.detail}`);
     return;

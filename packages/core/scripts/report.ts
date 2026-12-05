@@ -1,12 +1,13 @@
 /**
- * Prints Token Guard reports in Turkish and English.
+ * Prints Token Guard reports in Turkish and English: the plain summary by default, the full report
+ * (sources, rules, thresholds, confidence and range, sell-pressure details) with --details.
  *
  * Usage (from repo root):
  *   npm run report -- <token-address> [more addresses...] [--lang=tr|en] [--details] [--max-pages=N]
  *   npm run report -- --from=<assessments.json> [--lang=tr|en] [--details]
  *
  * --from renders saved `npm run assess -- <addresses> --json` output again without calling the API,
- * so the TR and EN reports of a token show the same figures. --details adds every other check.
+ * so the TR and EN reports of a token show the same figures.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -16,6 +17,7 @@ import {
   assessToken,
   buildReport,
   createClientFromEnv,
+  createSolanaRpcFromEnv,
   fetchRawTokenSnapshot,
   loadRootEnv,
   renderReportText,
@@ -78,10 +80,15 @@ async function fetchAssessments(addresses: string[], maxPoolPages: number | unde
       ].join('\n'),
     );
   }
+  const solanaRpc = createSolanaRpcFromEnv();
+  if (!solanaRpc) {
+    console.warn('Note: SOLANA_RPC_URL is not set; an authority that CoinGecko leaves empty stays unknown.');
+  }
   const results: RiskAssessment[] = [];
   for (const address of addresses) {
     const snapshot = await fetchRawTokenSnapshot(client, address, {
       ...(maxPoolPages ? { maxPoolPages } : {}),
+      solanaRpc,
     });
     results.push(assessToken(snapshot));
   }

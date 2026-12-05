@@ -4,7 +4,14 @@
  * direction derived from token addresses. No scoring happens here.
  */
 import type { EndpointSpec } from '../coingecko/endpoints';
-import { counterpartMint, poolTokenMints, type RawTokenSnapshot } from '../coingecko/snapshot';
+import { toNumber } from '../coingecko/numbers';
+import {
+  counterpartMint,
+  poolActivity,
+  poolTokenMints,
+  type PoolActivity,
+  type RawTokenSnapshot,
+} from '../coingecko/snapshot';
 import type { JsonApiResource, PoolAttributes, TradeAttributes } from '../coingecko/types';
 import type { RiskConfig } from './config';
 
@@ -12,28 +19,28 @@ export const MS_PER_SECOND = 1_000;
 export const MS_PER_HOUR = 3_600_000;
 export const HOURS_PER_DAY = 24;
 
-/** Parses a number or decimal string. Anything else (null, '', NaN, Infinity) becomes null: never a guess. */
-export function toNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-
 export type TokenSide = 'base' | 'quote' | 'unknown';
 export type FiguresPerspective = NonNullable<EndpointSpec['poolFiguresPerspective']>;
 
 /**
- * How a pool takes part in exit liquidity.
- * - `counted`: paired with a trusted quote token, and the USD value of that side is known.
- * - `composition_missing`: paired with a trusted quote token, but its composition was not returned
- *   (not requested, absent from the response, or the call failed). Never replaced by a guess.
+ * How a pool takes part in exit liquidity. Only active pools paired with a trusted quote token count.
+ * - `counted`: active, paired with a trusted quote token, and the USD value of that side is known.
+ * - `composition_missing`: active and paired with a trusted quote token, but its composition was not
+ *   returned (not requested, absent from the response, or the call failed). Never replaced by a guess.
+ * - `volume_unknown`: paired with a trusted quote token, but its 24h volume cannot be read, so it is
+ *   not known to be active. Not counted, and exit liquidity becomes a lower bound.
+ * - `inactive`: paired with a trusted quote token, but not traded in the last 24 hours. Its reserve
+ *   can be stale or one-sided, so it is left out.
  * - `untrusted_pair`: the counterpart is not a trusted quote token; the pool is left out.
  * - `unknown_side`: the queried token is on neither side of the pool.
  */
-export type ExitStatus = 'counted' | 'composition_missing' | 'untrusted_pair' | 'unknown_side';
+export type ExitStatus =
+  | 'counted'
+  | 'composition_missing'
+  | 'volume_unknown'
+  | 'inactive'
+  | 'untrusted_pair'
+  | 'unknown_side';
 
 export interface PoolFact {
   address: string;
@@ -43,6 +50,8 @@ export interface PoolFact {
   /** Total reserve of both sides. Informational only: an inflated pair price inflates it. */
   reserveUsd: number | null;
   volumeH24Usd: number | null;
+  /** Traded in the last 24 hours or not, from the 24h volume (RiskConfig.poolScan). */
+  activity: PoolActivity;
   createdAt: string | null;
   ageHours: number | null;
   /** 24h buys / sells of the QUERIED token in this pool (perspective already normalized). */
@@ -127,6 +136,8 @@ export interface PoolFactContext {
   /** Perspective of the pool list's transactions / price change (the token pools endpoint's). */
   perspective: FiguresPerspective;
   trustedQuoteMints: readonly string[];
+  /** RiskConfig.poolScan.inactiveMaxVolumeUsd: at or below this 24h volume a pool is inactive. */
+  inactiveMaxVolumeUsd: number;
   /** pools/multi composition resources; null when that section is unavailable. */
   composition: ReadonlyArray<JsonApiResource<PoolAttributes>> | null;
 }
@@ -135,6 +146,7 @@ function exitOf(
   pool: JsonApiResource<PoolAttributes>,
   side: TokenSide,
   counterpart: string | null,
+  activity: PoolActivity,
   context: PoolFactContext,
   compositionByAddress: ReadonlyMap<string, JsonApiResource<PoolAttributes>>,
 ): { exit: ExitStatus; exitLiquidityUsd: number | null } {
@@ -142,6 +154,8 @@ function exitOf(
   if (!context.trustedQuoteMints.includes(counterpart)) {
     return { exit: 'untrusted_pair', exitLiquidityUsd: null };
   }
+  if (activity === 'inactive') return { exit: 'inactive', exitLiquidityUsd: null };
+  if (activity === 'unknown') return { exit: 'volume_unknown', exitLiquidityUsd: null };
   const composition = compositionByAddress.get(pool.attributes.address);
   const usd = composition
     ? counterpartLiquidityUsd(composition, context.network, counterpart, side)
@@ -167,6 +181,7 @@ export function buildPoolFacts(
       ? (context.now.getTime() - createdMs) / MS_PER_HOUR
       : null;
     const h24 = a.transactions?.h24;
+    const activity = poolActivity(pool, context.inactiveMaxVolumeUsd);
     const flows = toTokenPerspective(
       toNumber(h24?.buys),
       toNumber(h24?.sells),
@@ -180,6 +195,7 @@ export function buildPoolFacts(
       counterpartMint: counterpart,
       reserveUsd: toNumber(a.reserve_in_usd),
       volumeH24Usd: toNumber(a.volume_usd?.h24),
+      activity,
       createdAt: Number.isFinite(createdMs) ? (a.pool_created_at ?? null) : null,
       ageHours,
       tokenBuysH24: flows?.buys ?? null,
@@ -190,17 +206,34 @@ export function buildPoolFacts(
         context.perspective,
       ),
       communitySusReports: toNumber(a.community_sus_report),
-      ...exitOf(pool, side, counterpart, context, compositionByAddress),
+      ...exitOf(pool, side, counterpart, activity, context, compositionByAddress),
     };
   });
 }
 
-/** Pools paired with a trusted quote token (whether or not their composition is known). */
-export function exitPools(pools: readonly PoolFact[]): PoolFact[] {
-  return pools.filter((pool) => pool.exit === 'counted' || pool.exit === 'composition_missing');
+/** Every scanned pool paired with a trusted quote token, traded in the last 24 hours or not. */
+export function trustedPairPools(pools: readonly PoolFact[]): PoolFact[] {
+  return pools.filter(
+    (pool) =>
+      pool.exit === 'counted' ||
+      pool.exit === 'composition_missing' ||
+      pool.exit === 'volume_unknown' ||
+      pool.exit === 'inactive',
+  );
 }
 
-/** The pool with the highest exit liquidity: the reference pool for price and pool-level signals. */
+/**
+ * The pools a holder could sell into: paired with a trusted quote token and not known to be inactive
+ * (whether or not their composition or volume is known).
+ */
+export function exitPools(pools: readonly PoolFact[]): PoolFact[] {
+  return trustedPairPools(pools).filter((pool) => pool.exit !== 'inactive');
+}
+
+/**
+ * The pool with the highest exit liquidity: the reference pool for price and pool-level signals.
+ * Only counted pools take part, so it is always an active pool.
+ */
 export function referencePool(pools: readonly PoolFact[]): PoolFact | null {
   let best: PoolFact | null = null;
   for (const pool of pools) {

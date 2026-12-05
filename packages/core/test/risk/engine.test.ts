@@ -97,7 +97,7 @@ describe('risk config (single source of weights and thresholds)', () => {
     ]);
   });
 
-  it('makes a pulled-liquidity floor land in the critical band ("çok yüksek risk")', () => {
+  it('makes a pulled-liquidity floor land in the critical band ("very high risk")', () => {
     const pulled = RISK_CONFIG.rules.exitLiquidity.exitFloors.steps.find((s) => s.reason === 'LIQUIDITY_PULLED');
     expect(pulled).toBeDefined();
     expect(bandOf(pulled?.minScore ?? 0, RISK_CONFIG)).toBe('critical');

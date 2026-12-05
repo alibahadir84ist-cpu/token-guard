@@ -1,12 +1,15 @@
 /**
- * Token Guard report (TR/EN) built from a RiskAssessment. Template based and deterministic: every
- * number comes from the assessment's findings, every word from glossary.ts. The structured
- * TokenReport is what the web UI renders and what an optional LLM layer may reword later; that
- * layer must never add figures of its own.
+ * Token Guard report (TR/EN) built from a RiskAssessment, in two layers that the web UI shows apart:
+ * - summary: the one-sentence verdict, up to three risks in plain words, what to do, and the lines
+ *   that are never dropped (limited mode, missing data). No sources, rules or thresholds.
+ * - details: every finding with its source endpoints and fields, rule and matched threshold, the
+ *   score line with confidence and range, and the sell-pressure block with the trades window.
+ * Template based and deterministic: every number comes from the assessment's findings, every word
+ * from glossary.ts. An optional LLM layer may reword the text later but must never add figures.
  */
 import { COINGECKO_ATTRIBUTION } from '../attribution';
 import { RISK_CONFIG, type RiskConfig } from '../risk/config';
-import { bandOf } from '../risk/score';
+import { bandOf, computeScore } from '../risk/score';
 import type {
   Finding,
   FindingStatus,
@@ -23,20 +26,22 @@ import {
   GT_SUBSCORE_TEXT,
   REPORT_TEXT,
   SOURCE_NAME_TEXT,
+  SOURCE_TRACE_LABEL,
   UNKNOWN_REASON_TEXT,
   type ReportLanguage,
   type ReportWording,
 } from './glossary';
 
-/** Most risks listed under the verdict. The list is never padded. */
+/** Most risks in the summary. The list is never padded. */
 export const MAX_LISTED_RISKS = 3;
 
-/** Sell-pressure rules have their own block, so the trades window is always visible. */
+/** Sell-pressure rules have their own block in the details, so the trades window is always visible. */
 const SELL_PRESSURE_RULES: readonly RuleId[] = ['sellPressurePools', 'sellPressureTrades'];
 
 /** Keys of the gtScoreDetails measurement that are not sub-scores. */
 const GT_DETAIL_META_KEYS = new Set(['lowSubScores', 'lowSubscoreBelow']);
 
+/** A finding in the details: its figure, explanations, and where it came from. */
 export interface ReportItem {
   ruleId: RuleId;
   status: FindingStatus;
@@ -48,29 +53,61 @@ export interface ReportItem {
   trace: string;
 }
 
+/** A risk in the summary: one plain sentence with its figure and without technical terms. */
+export interface SummaryRisk {
+  ruleId: RuleId;
+  text: string;
+}
+
+/** The short view, shown by default. */
+export interface ReportSummary {
+  /** One sentence: band, score, and the reasons of any floor. */
+  verdict: string;
+  /** Set only in limited (keyless) mode, which must never be silent. */
+  limitedMode: string | null;
+  /** "Some data is missing", set only when confidence is below `config.summary.minConfidence`. */
+  dataGap: string | null;
+  risksHeading: string;
+  /**
+   * Up to MAX_LISTED_RISKS risks: triggered floors first, then points. A technical finding
+   * (`config.summary.technicalRules`) is listed only when it changes the band.
+   */
+  risks: SummaryRisk[];
+  /**
+   * Shown instead of the risk list when it is empty. Null when the token could not be rated: then
+   * neither the list nor this line is shown.
+   */
+  noRisk: string | null;
+  /** Safety guidance by band; never investment advice. */
+  advice: { heading: string; text: string };
+}
+
+/** The full view: every finding with its source, rule and threshold. */
+export interface ReportDetails {
+  heading: string;
+  scoreLine: string;
+  /** Always explains confidence ("how much could be checked", not "how trustworthy"); the range too when shown. */
+  scoreLegend: string;
+  /** The sources limited mode could not reach; set only in limited mode. */
+  limitedMode: string | null;
+  unknowns: ReportItem[];
+  /** Every risk outside the sell-pressure block, most important first. */
+  risks: ReportItem[];
+  /** Pool sell pressure and the recent trades with their window, always present. */
+  sellPressure: ReportItem[];
+  info: ReportItem[];
+  /** Checks that had data and found no risk. */
+  otherChecks: ReportItem[];
+  dataTime: string;
+}
+
 export interface TokenReport {
   language: ReportLanguage;
   address: string;
   title: string;
-  /** One sentence: band, score, and the reasons of any floor. */
-  verdict: string;
-  scoreLine: string;
-  /** Explains confidence and range; set only when some rule is unknown. */
-  scoreLegend: string | null;
-  /** Set only in limited (keyless) mode, which must never be silent. */
-  limitedMode: string | null;
-  unknowns: ReportItem[];
-  risksHeading: string;
-  /** Up to MAX_LISTED_RISKS risks: triggered floors first, then points. */
-  risks: ReportItem[];
-  /** Shown instead of the risk list when no rule with data found a risk. */
-  noRisk: string | null;
-  /** Pool sell pressure and the recent trades with their window, always present. */
-  sellPressure: ReportItem[];
-  info: ReportItem[];
-  /** Every other finding, for a full view. */
-  otherChecks: ReportItem[];
-  dataTime: string;
+  summary: ReportSummary;
+  details: ReportDetails;
+  /** Shown under either view: wherever CoinGecko data is shown, these two lines are too. */
   attribution: { text: string; url: string };
   disclaimer: string;
 }
@@ -88,74 +125,105 @@ export function buildReport(
   config: RiskConfig = RISK_CONFIG,
 ): TokenReport {
   const context: Context = { language, words: REPORT_TEXT[language], format: reportFormatter(language), config };
-  const { words, format } = context;
-  const { findings } = assessment;
+  const { words } = context;
   const token = tokenLabel(assessment);
-
-  const risks = rankRisks(findings);
-  const sellPressure = SELL_PRESSURE_RULES.flatMap((ruleId) =>
-    findings.filter((f) => f.ruleId === ruleId && !risks.includes(f)),
-  );
-  const unknowns = findings.filter(
-    (f) => f.status === 'unknown' && !SELL_PRESSURE_RULES.includes(f.ruleId),
-  );
-  const info = findings.filter((f) => f.status === 'info');
-  const listed = new Set([...risks, ...sellPressure, ...unknowns, ...info]);
-  const item = (finding: Finding) => itemFor(finding, context);
-
   return {
     language,
     address: assessment.address,
     title: words.title(token ?? assessment.address),
-    verdict: verdictOf(assessment, token ?? words.thisToken, context),
-    scoreLine: scoreLineOf(assessment, context),
-    scoreLegend: assessment.confidence < 1 ? words.scoreLegend : null,
-    limitedMode: assessment.limitedMode.active ? words.limitedMode(missingSources(assessment, context)) : null,
-    unknowns: unknowns.map(item),
-    risksHeading: assessment.band === 'low' ? words.headings.pointsToNote : words.headings.mainRisks,
-    risks: risks.map(item),
-    noRisk: risks.length === 0 ? words.noRisk : null,
-    sellPressure: sellPressure.map(item),
-    info: info.map(item),
-    otherChecks: findings.filter((f) => !listed.has(f)).map(item),
-    dataTime: words.dataTime(format.dateTime(assessment.fetchedAt)),
+    summary: summaryOf(assessment, token ?? words.thisToken, context),
+    details: detailsOf(assessment, context),
     attribution: { ...COINGECKO_ATTRIBUTION },
     disclaimer: words.disclaimer,
   };
 }
 
-const MARKERS: Readonly<Record<FindingStatus, string>> = { risk: '!', ok: '✓', info: 'i', unknown: '?' };
+function summaryOf(assessment: RiskAssessment, token: string, context: Context): ReportSummary {
+  const { words, config } = context;
+  const risks = rankRisks(assessment.findings)
+    .filter((f) => !supportsOnly(f) && (!isTechnical(f, config) || changesBand(f, assessment, config)))
+    .slice(0, MAX_LISTED_RISKS);
+  const anyRisk = assessment.findings.some((f) => f.status === 'risk');
+  // Without a score the verdict already says that no data could be fetched: nothing to list.
+  const rated = assessment.score !== null;
+  let noRisk: string | null = null;
+  if (rated && risks.length === 0) noRisk = anyRisk ? words.summary.onlyMinorRisks : words.noRisk;
+  return {
+    verdict: verdictOf(assessment, token, context),
+    limitedMode: assessment.limitedMode.active ? words.summary.limitedMode : null,
+    dataGap: rated ? dataGapOf(assessment, context) : null,
+    risksHeading: assessment.band === 'low' ? words.headings.pointsToNote : words.headings.mainRisks,
+    risks: risks.map((f) => ({ ruleId: f.ruleId, text: sentence(summaryLine(f, context)) })),
+    noRisk,
+    advice: { heading: words.summary.adviceHeading, text: words.summary.advice[assessment.band ?? 'unknown'] },
+  };
+}
 
-/** Plain-text rendering for the CLI. `details` adds every other check. */
+function detailsOf(assessment: RiskAssessment, context: Context): ReportDetails {
+  const { words, format } = context;
+  const { findings } = assessment;
+  const item = (finding: Finding) => itemFor(finding, context);
+  const isSellPressure = (finding: Finding) => SELL_PRESSURE_RULES.includes(finding.ruleId);
+  return {
+    heading: words.headings.details,
+    scoreLine: scoreLineOf(assessment, context),
+    scoreLegend: words.scoreLegend(showsRange(assessment)),
+    limitedMode: assessment.limitedMode.active
+      ? words.limitedModeDetails(missingSources(assessment, context))
+      : null,
+    unknowns: findings.filter((f) => f.status === 'unknown' && !isSellPressure(f)).map(item),
+    risks: rankRisks(findings).filter((f) => !isSellPressure(f)).map(item),
+    sellPressure: SELL_PRESSURE_RULES.flatMap((ruleId) => findings.filter((f) => f.ruleId === ruleId)).map(item),
+    info: findings.filter((f) => f.status === 'info').map(item),
+    otherChecks: findings.filter((f) => f.status === 'ok' && !isSellPressure(f)).map(item),
+    dataTime: words.dataTime(format.dateTime(assessment.fetchedAt)),
+  };
+}
+
+/** Sell pressure without risk gets a plain dash: a check mark would read as "safe". */
+const SELL_PRESSURE_MARKERS: Readonly<Record<FindingStatus, string>> = { risk: '!', ok: '-', info: 'i', unknown: '?' };
+
+/** Plain-text rendering for the CLI: the summary, or with `details` the full report. */
 export function renderReportText(report: TokenReport, options: { details?: boolean } = {}): string {
-  const { headings, addressLabel } = REPORT_TEXT[report.language];
-  const lines = [report.title, `${addressLabel}: ${report.address}`, '', report.verdict, report.scoreLine];
-  if (report.scoreLegend) lines.push(report.scoreLegend);
-  if (report.limitedMode) lines.push('', `!! ${report.limitedMode}`);
+  const words = REPORT_TEXT[report.language];
+  const { summary } = report;
+  const lines = [report.title, `${words.addressLabel}: ${report.address}`, '', summary.verdict];
+  if (summary.limitedMode) lines.push(`!! ${summary.limitedMode}`);
+  if (summary.dataGap) lines.push(summary.dataGap);
+  if (summary.risks.length > 0 || summary.noRisk) {
+    lines.push('', `${summary.risksHeading}:`);
+    if (summary.noRisk) lines.push(summary.noRisk);
+    summary.risks.forEach((risk, index) => lines.push(`${index + 1}. ${risk.text}`));
+  }
+  lines.push('', `${summary.advice.heading} ${summary.advice.text}`);
+  if (options.details) lines.push('', ...detailLines(report.details, words));
+  lines.push('', `${report.attribution.text} (${report.attribution.url})`, report.disclaimer);
+  return lines.join('\n');
+}
 
-  const block = (heading: string, items: readonly ReportItem[], numbered = false) => {
+function detailLines(details: ReportDetails, { headings }: ReportWording): string[] {
+  const lines = [`--- ${details.heading} ---`, details.scoreLine, details.scoreLegend];
+  if (details.limitedMode) lines.push(`!! ${details.limitedMode}`);
+  const block = (
+    heading: string,
+    items: readonly ReportItem[],
+    marker: (entry: ReportItem, index: number) => string,
+  ) => {
     if (items.length === 0) return;
     lines.push('', `${heading}:`);
     items.forEach((entry, index) => {
-      const marker = numbered ? `${index + 1}.` : MARKERS[entry.status];
-      const indent = ' '.repeat(marker.length + 1);
-      lines.push(`${marker} ${entry.text}`, ...entry.details.map((d) => indent + d), indent + entry.trace);
+      const mark = marker(entry, index);
+      const indent = ' '.repeat(mark.length + 1);
+      lines.push(`${mark} ${entry.text}`, ...entry.details.map((d) => indent + d), indent + entry.trace);
     });
   };
-  block(headings.unknowns, report.unknowns);
-  if (report.noRisk) lines.push('', `${report.risksHeading}:`, report.noRisk);
-  block(report.risksHeading, report.risks, true);
-  block(headings.sellPressure, report.sellPressure);
-  block(headings.info, report.info);
-  if (options.details) block(headings.otherChecks, report.otherChecks);
-
-  lines.push(
-    '',
-    report.dataTime,
-    `${report.attribution.text} (${report.attribution.url})`,
-    report.disclaimer,
-  );
-  return lines.join('\n');
+  block(headings.unknowns, details.unknowns, () => '?');
+  block(headings.risksFound, details.risks, (_entry, index) => `${index + 1}.`);
+  block(headings.sellPressure, details.sellPressure, (entry) => SELL_PRESSURE_MARKERS[entry.status]);
+  block(headings.info, details.info, () => 'i');
+  block(headings.otherChecks, details.otherChecks, () => '✓');
+  lines.push('', details.dataTime);
+  return lines;
 }
 
 /** "Name (SYMBOL)", or whichever of the two exists. */
@@ -188,6 +256,26 @@ function verdictOf(assessment: RiskAssessment, token: string, context: Context):
   });
 }
 
+/** "Some data is missing", naming the plain topics of the unknown rules, weightiest first. */
+function dataGapOf(assessment: RiskAssessment, { words, format, config }: Context): string | null {
+  if (assessment.confidence >= config.summary.minConfidence) return null;
+  const topics = [
+    ...new Set(
+      assessment.findings
+        .filter((f) => f.status === 'unknown' && !isTechnical(f, config))
+        .sort((a, b) => b.weight - a.weight)
+        .map((f) => words.topic[f.ruleId]),
+    ),
+  ];
+  const mayBeHigher = assessment.score !== null && assessment.range.max > assessment.score;
+  return words.summary.dataGap(topics.length > 0 ? format.list(topics) : null, mayBeHigher);
+}
+
+/** The score line shows a range only for a rated token whose unknown rules leave room for change. */
+function showsRange(assessment: RiskAssessment): boolean {
+  return assessment.score !== null && assessment.band !== null && assessment.range.min !== assessment.range.max;
+}
+
 function scoreLineOf(assessment: RiskAssessment, { words, format, language }: Context): string {
   const confidence = format.wholePercent(assessment.confidence);
   if (assessment.score === null || assessment.band === null) return words.scoreUnknownLine(confidence);
@@ -196,7 +284,7 @@ function scoreLineOf(assessment: RiskAssessment, { words, format, language }: Co
     score: format.integer(assessment.score),
     band: BAND_TEXT[language][assessment.band],
     confidence,
-    range: min === max ? null : `${format.integer(min)}-${format.integer(max)}`,
+    range: showsRange(assessment) ? `${format.integer(min)}-${format.integer(max)}` : null,
   });
 }
 
@@ -214,12 +302,25 @@ const noteOf = (finding: Finding, code: NoteCode): Note | undefined =>
 /** Recent trades that only support the pool counts never rank as a main risk. */
 const supportsOnly = (finding: Finding) => noteOf(finding, 'TRADES_SUPPORTING_ONLY') !== undefined;
 
-/** Risks in order of importance: triggered floors (strongest first), then points, then weight. */
+const isTechnical = (finding: Finding, config: RiskConfig) =>
+  config.summary.technicalRules.includes(finding.ruleId);
+
+/** Whether the band would be different if this finding had found no risk, all else unchanged. */
+function changesBand(finding: Finding, assessment: RiskAssessment, config: RiskConfig): boolean {
+  const band = computeScore(assessment.findings, config).band;
+  if (band === null) return false;
+  const withoutIt = assessment.findings.map((f) =>
+    f === finding ? { ...f, level: 0, points: 0, floor: f.floor ? { ...f.floor, triggered: false } : null } : f,
+  );
+  return computeScore(withoutIt, config).band !== band;
+}
+
+/** Every risk in order of importance: triggered floors (strongest first), then points, then weight. */
 function rankRisks(findings: readonly Finding[]): Finding[] {
   const floorOf = (finding: Finding) => (finding.floor?.triggered ? finding.floor.minScore : 0);
   return findings
     .map((finding, order) => ({ finding, order }))
-    .filter(({ finding }) => finding.status === 'risk' && !supportsOnly(finding))
+    .filter(({ finding }) => finding.status === 'risk')
     .sort(
       (a, b) =>
         floorOf(b.finding) - floorOf(a.finding) ||
@@ -227,8 +328,110 @@ function rankRisks(findings: readonly Finding[]): Finding[] {
         b.finding.weight - a.finding.weight ||
         a.order - b.order,
     )
-    .slice(0, MAX_LISTED_RISKS)
     .map(({ finding }) => finding);
+}
+
+function sentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/** A measured number of the finding, or null when it does not carry one. */
+function measuredNumber(finding: Finding, key: string): number | null {
+  const value = finding.measured[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function measuredText(finding: Finding, key: string): string | null {
+  const value = finding.measured[key];
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function numberParam(note: Note | undefined, key: string): number | null {
+  const value = note?.params?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function stringParam(note: Note | undefined, key: string): string | null {
+  const value = note?.params?.[key];
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/**
+ * Trusted-pair pools exist, but none was traded in the last 24 hours. Assessments made before the
+ * inactive-pool count existed lack it: then this is false and their wording stays as it was.
+ */
+function noActiveExit(finding: Finding): boolean {
+  const trusted = measuredNumber(finding, 'trustedPairPools');
+  return trusted !== null && trusted > 0 && measuredNumber(finding, 'inactivePairPools') === trusted;
+}
+
+/** Exit liquidity is a lower bound when the pool scan or the composition lookup was incomplete. */
+function exitIsLowerBound(finding: Finding, usd: number | null): boolean {
+  const incomplete =
+    noteOf(finding, 'POOL_SCAN_INCOMPLETE') !== undefined || noteOf(finding, 'EXIT_LIQUIDITY_PARTIAL') !== undefined;
+  return incomplete && usd !== null && usd >= 1;
+}
+
+/** The GeckoTerminal sub-scores under the configured limit, by name: "pool 10, transactions 10 and creation 0". */
+function lowSubScores(finding: Finding, { format, language, config }: Context): string | null {
+  const below = measuredNumber(finding, 'lowSubscoreBelow') ?? config.rules.gtScoreDetails.lowSubscoreBelow;
+  const lowOnes = Object.entries(finding.measured).flatMap(([key, value]) =>
+    !GT_DETAIL_META_KEYS.has(key) && typeof value === 'number' && value < below
+      ? [`${GT_SUBSCORE_TEXT[language][key] ?? key} ${format.decimal(value)}`]
+      : [],
+  );
+  return lowOnes.length > 0 ? format.list(lowOnes) : null;
+}
+
+/** A risk in plain words for the summary: its figure, no source, rule or threshold. */
+function summaryLine(finding: Finding, context: Context): string {
+  const { words, format, language } = context;
+  const wording = words.summaryRules;
+  const measured = (key: string) => measuredNumber(finding, key);
+  /** A figure the finding does not carry is shown as unknown, never guessed. */
+  const show = (value: number | null, formatValue: (v: number) => string) =>
+    value === null ? words.unknownWord : formatValue(value);
+
+  switch (finding.ruleId) {
+    case 'exitLiquidity': {
+      if (measured('trustedPairPools') === 0) return wording.noTrustedExit;
+      if (noActiveExit(finding)) return wording.noActiveExit;
+      const usd = measured('exitLiquidityUsd');
+      return wording.exitLiquidity(
+        show(usd, format.usd),
+        exitIsLowerBound(finding, usd),
+        EXIT_LIQUIDITY_TEXT[language].short,
+      );
+    }
+    case 'poolAge':
+      return wording.poolAge(show(measured('ageDays'), format.age));
+    case 'mintAuthority':
+      return wording.mintAuthorityOpen;
+    case 'freezeAuthority':
+      return wording.freezeAuthorityOpen;
+    case 'holderConcentration':
+      return wording.holderConcentration(show(measured('top10Percent'), format.percent));
+    case 'sellPressurePools':
+      return wording.sellPressurePools(show(measured('sellShareCount'), format.share));
+    case 'sellPressureTrades':
+      return wording.sellPressureTrades(
+        show(measured('sellShareUsd'), format.share),
+        show(measured('windowSeconds'), format.duration),
+      );
+    case 'volumeToLiquidity':
+      return wording.volumeToLiquidity(
+        show(measured('volumeH24Usd'), format.usd),
+        finding.step?.compare === 'below' ? 'low' : 'high',
+      );
+    case 'priceChange24h':
+      return wording.priceChange24h(show(measured('priceChangePercent'), format.change));
+    case 'gtScore':
+      return wording.gtScore(show(measured('gtScore'), format.decimal));
+    case 'communityReports':
+      return wording.communityReports(show(measured('susReports'), format.integer));
+    case 'gtScoreDetails':
+      return wording.gtScoreDetails(lowSubScores(finding, context) ?? words.unknownWord);
+  }
 }
 
 function itemFor(finding: Finding, context: Context): ReportItem {
@@ -243,10 +446,6 @@ function itemFor(finding: Finding, context: Context): ReportItem {
   };
 }
 
-function sentence(text: string): string {
-  return /[.!?]$/.test(text) ? text : `${text}.`;
-}
-
 function withFloor(line: string, finding: Finding, { words, format, language }: Context): string {
   if (!finding.floor?.triggered) return line;
   const reason = FLOOR_REASON_TEXT[language][finding.floor.reason];
@@ -255,7 +454,7 @@ function withFloor(line: string, finding: Finding, { words, format, language }: 
 
 function traceOf(finding: Finding, { words, format }: Context): string {
   const sources = finding.sources
-    .map((source) => `${source.endpointId} (${source.fields.join(', ')})`)
+    .map((source) => `${SOURCE_TRACE_LABEL[source.endpointId] ?? source.endpointId} (${source.fields.join(', ')})`)
     .join(' + ');
   return words.trace({
     sources,
@@ -267,16 +466,6 @@ function traceOf(finding: Finding, { words, format }: Context): string {
 interface Lines {
   line: string;
   details: string[];
-}
-
-function numberParam(note: Note | undefined, key: string): number | null {
-  const value = note?.params?.[key];
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function stringParam(note: Note | undefined, key: string): string | null {
-  const value = note?.params?.[key];
-  return typeof value === 'string' && value !== '' ? value : null;
 }
 
 function unknownLines(finding: Finding, { words, format, language }: Context): Lines {
@@ -297,14 +486,8 @@ function unknownLines(finding: Finding, { words, format, language }: Context): L
 function knownLines(finding: Finding, context: Context): Lines {
   const { words, format, language, config } = context;
   const { rules } = words;
-  const measured = (key: string): number | null => {
-    const value = finding.measured[key];
-    return typeof value === 'number' && Number.isFinite(value) ? value : null;
-  };
-  const text = (key: string): string | null => {
-    const value = finding.measured[key];
-    return typeof value === 'string' && value !== '' ? value : null;
-  };
+  const measured = (key: string) => measuredNumber(finding, key);
+  const text = (key: string) => measuredText(finding, key);
   /** A figure the finding does not carry is shown as unknown, never guessed. */
   const show = (value: number | null, formatValue: (v: number) => string) =>
     value === null ? words.unknownWord : formatValue(value);
@@ -316,19 +499,22 @@ function knownLines(finding: Finding, context: Context): Lines {
       const scan = noteOf(finding, 'POOL_SCAN_INCOMPLETE');
       const partial = noteOf(finding, 'EXIT_LIQUIDITY_PARTIAL');
       const quotes = stringParam(noteOf(finding, 'EXIT_LIQUIDITY_DEFINITION'), 'trustedQuotes') ?? '';
-      const lowerBound = (scan !== undefined || partial !== undefined) && usd !== null && usd >= 1;
-      const details = [
-        measured('trustedPairPools') === 0
-          ? rules.exitLiquidity.noTrustedPair(quotes)
-          : EXIT_LIQUIDITY_TEXT[language].explain(quotes),
-      ];
+      let definition = EXIT_LIQUIDITY_TEXT[language].explain(quotes);
+      if (measured('trustedPairPools') === 0) definition = rules.exitLiquidity.noTrustedPair(quotes);
+      else if (noActiveExit(finding)) definition = rules.exitLiquidity.noActivePair(quotes);
+      const details = [definition];
       const reference = text('referencePoolName');
       if (reference) details.push(rules.exitLiquidity.referencePool(reference));
       const scanned = numberParam(scan, 'poolsScanned');
       if (scanned !== null) details.push(rules.exitLiquidity.lowerBoundScan(format.integer(scanned)));
-      const withoutData = numberParam(partial, 'poolsWithoutComposition');
-      if (withoutData !== null) details.push(rules.exitLiquidity.lowerBoundPartial(format.integer(withoutData)));
-      return { line: rules.exitLiquidity.value(show(usd, format.usd), lowerBound), details };
+      // Pools without composition and, since the active-pool rule, pools without a readable volume.
+      const withoutComposition = numberParam(partial, 'poolsWithoutComposition');
+      const withoutVolume = numberParam(partial, 'poolsWithoutVolume');
+      if (withoutComposition !== null || withoutVolume !== null) {
+        const withoutData = (withoutComposition ?? 0) + (withoutVolume ?? 0);
+        details.push(rules.exitLiquidity.lowerBoundPartial(format.integer(withoutData)));
+      }
+      return { line: rules.exitLiquidity.value(show(usd, format.usd), exitIsLowerBound(finding, usd)), details };
     }
     case 'poolAge': {
       const name = text('oldestPoolName');
@@ -342,6 +528,7 @@ function knownLines(finding: Finding, context: Context): Lines {
     case 'freezeAuthority': {
       const wording = rules[finding.ruleId];
       const details: string[] = [];
+      if (noteOf(finding, 'AUTHORITY_FROM_RPC')) details.push(rules.authorityFromRpc);
       if (finding.status === 'info') {
         const category = text('issuerCategory');
         if (category) details.push(rules.issuerControlled(category));
@@ -424,13 +611,8 @@ function knownLines(finding: Finding, context: Context): Lines {
       };
     case 'gtScoreDetails': {
       const below = measured('lowSubscoreBelow') ?? config.rules.gtScoreDetails.lowSubscoreBelow;
-      const lowOnes = Object.entries(finding.measured).flatMap(([key, value]) =>
-        !GT_DETAIL_META_KEYS.has(key) && typeof value === 'number' && value < below
-          ? [`${GT_SUBSCORE_TEXT[language][key] ?? key} ${format.decimal(value)}`]
-          : [],
-      );
       return {
-        line: rules.gtScoreDetails.value(lowOnes.length > 0 ? format.list(lowOnes) : null, format.integer(below)),
+        line: rules.gtScoreDetails.value(lowSubScores(finding, context), format.integer(below)),
         details: [],
       };
     }

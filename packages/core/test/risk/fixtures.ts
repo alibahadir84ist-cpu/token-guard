@@ -23,6 +23,7 @@ import type {
   TradesResponse,
 } from '../../src/coingecko/types';
 import { RISK_CONFIG } from '../../src/risk/config';
+import { MINT_ACCOUNT_SOURCE_ID, mintAccountPath, type MintAccount } from '../../src/solana/rpc';
 
 export const TOKEN = 'TestMint1111111111111111111111111111111111';
 /** A counterpart that is NOT a trusted quote token. */
@@ -130,15 +131,27 @@ export function composition(spec: PoolSpec): JsonApiResource<PoolAttributes> {
 }
 
 /**
+ * How the pool scan ended: the list was exhausted (`complete`), the page budget ran out while every
+ * page was still active (`page_limit`), or a page held an inactive pool (`active_pools_ended`).
+ */
+export type PoolScanEnd = 'complete' | 'page_limit' | 'active_pools_ended';
+
+/** A spec's 24h volume is above the configured inactive limit (the default volume is). */
+function isActiveSpec(spec: PoolSpec): boolean {
+  const volume = spec.volume === undefined ? '1000000' : spec.volume;
+  return volume !== null && Number(volume) > RISK_CONFIG.poolScan.inactiveMaxVolumeUsd;
+}
+
+/**
  * Both pool sections, built the way the snapshot builds them: composition is only looked up for
- * pools whose counterpart is a trusted quote token.
+ * active pools whose counterpart is a trusted quote token.
  */
 export function poolSections(
   specs: PoolSpec[],
-  options: { complete?: boolean; composition?: SectionResult<PoolCompositionData> } = {},
+  options: { scan?: PoolScanEnd; composition?: SectionResult<PoolCompositionData> } = {},
 ): Pick<RawTokenSnapshot['sections'], 'topPools' | 'poolComposition'> {
   const trusted = new Set(RISK_CONFIG.exitLiquidity.trustedQuoteTokens.map((q) => q.mint));
-  const eligible = specs.filter((spec) => trusted.has(spec.pair ?? SOL));
+  const eligible = specs.filter((spec) => trusted.has(spec.pair ?? SOL) && isActiveSpec(spec));
   const defaultComposition =
     eligible.length === 0
       ? unavailable<PoolCompositionData>('pools-multi', 'skipped')
@@ -149,21 +162,30 @@ export function poolSections(
           complete: true,
         });
   return {
-    topPools: topPools(specs.map(pool), options.complete ?? true),
+    topPools: topPools(specs.map(pool), options.scan ?? 'complete'),
     poolComposition: options.composition ?? defaultComposition,
   };
 }
 
-export function topPools(pools: Array<JsonApiResource<PoolAttributes>>, complete = true) {
-  const data: TopPoolsData = complete
-    ? { pools, pagesFetched: 1, complete: true }
-    : {
-        pools,
-        pagesFetched: 10,
-        complete: false,
-        stoppedEarly: { page: 11, reason: 'page_limit', detail: 'page budget' },
-      };
-  return ok<TopPoolsData>('top-pools-by-token', data);
+export function topPools(pools: Array<JsonApiResource<PoolAttributes>>, scan: PoolScanEnd = 'complete') {
+  const data: Record<PoolScanEnd, TopPoolsData> = {
+    complete: { pools, pagesFetched: 1, complete: true, activeComplete: true },
+    page_limit: {
+      pools,
+      pagesFetched: 20,
+      complete: false,
+      activeComplete: false,
+      stoppedEarly: { page: 21, reason: 'page_limit', detail: 'page budget' },
+    },
+    active_pools_ended: {
+      pools,
+      pagesFetched: 1,
+      complete: false,
+      activeComplete: true,
+      stoppedEarly: { page: 2, reason: 'active_pools_ended', detail: 'inactive pool on page 1' },
+    },
+  };
+  return ok<TopPoolsData>('top-pools-by-token', data[scan]);
 }
 
 let tradeSeq = 0;
@@ -242,6 +264,15 @@ export function coinData(categories: string[]) {
   return ok<CoinDataResponse>('coin-data', { id: 'coin', categories });
 }
 
+/** A mint account read over Solana RPC. Default: an SPL Token mint with both authorities removed. */
+export function mintAccount(overrides: Partial<MintAccount> = {}) {
+  return ok<MintAccount>(
+    MINT_ACCOUNT_SOURCE_ID,
+    { program: 'spl-token', mintAuthority: null, freezeAuthority: null, slot: 1, ...overrides },
+    mintAccountPath(TOKEN),
+  );
+}
+
 export function healthySections(): RawTokenSnapshot['sections'] {
   // Spread over ~2 hours: a window long enough for the trades to count at full weight.
   const balanced = Array.from({ length: 20 }, (_, i) =>
@@ -267,6 +298,8 @@ export function healthySections(): RawTokenSnapshot['sections'] {
     topHolders: holders(Array.from({ length: 10 }, () => ({}))),
     tokenTrades: trades(balanced),
     coinData: unavailable<CoinDataResponse>('coin-data', 'skipped'),
+    // CoinGecko gives both authorities here, so the mint account is not read.
+    mintAccount: unavailable<MintAccount>(MINT_ACCOUNT_SOURCE_ID, 'skipped'),
   };
 }
 

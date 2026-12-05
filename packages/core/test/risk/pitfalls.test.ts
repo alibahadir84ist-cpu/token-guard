@@ -1,6 +1,6 @@
 /**
- * One block per known data pitfall (docs/endpoints.md, "Uyarı" column). Each test pins down how the
- * engine handles the pitfall so a later change cannot silently reintroduce it.
+ * One block per known data pitfall (docs/endpoints.md, "Caveat and handling" column). Each test pins
+ * down how the engine handles the pitfall so a later change cannot silently reintroduce it.
  */
 import { describe, expect, it } from 'vitest';
 import { RISK_CONFIG } from '../../src/risk/config';
@@ -11,10 +11,12 @@ import {
   NOW,
   OTHER,
   SOL,
+  TOKEN,
   USDC,
   coinData,
   daysAgo,
   holders,
+  mintAccount,
   poolSections,
   snapshot,
   tokenInfo,
@@ -113,6 +115,68 @@ describe('pitfall: open authority on issuer-controlled tokens (USDC)', () => {
       level: null,
       unknownReason: 'missing_field',
     });
+  });
+});
+
+describe('pitfall: CoinGecko leaves an authority empty -> mint account (Solana RPC)', () => {
+  const HOLDER = '3sNBr7kMccME5D55xNgsmYpZnzPgP2g12CixAajXypn6';
+  const emptyAuthorities = tokenInfo({ mint_authority: null, freeze_authority: '' });
+
+  it('fills a closed authority from the mint account and names it as the source', () => {
+    const result = assess({ tokenInfo: emptyAuthorities, mintAccount: mintAccount() });
+    for (const [ruleId, field] of [
+      ['mintAuthority', 'mintAuthority'],
+      ['freezeAuthority', 'freezeAuthority'],
+    ] as const) {
+      const finding = findingOf(result, ruleId);
+      expect(finding).toMatchObject({ status: 'ok', level: 0 });
+      expect(finding.measured).toMatchObject({ [field]: null, tokenProgram: 'spl-token' });
+      expect(finding.sources).toEqual([
+        { endpointId: 'solana-rpc-mint-account', path: `getAccountInfo/${TOKEN}`, fields: [field] },
+      ]);
+      expect(finding.notes).toEqual([{ code: 'AUTHORITY_FROM_RPC', params: { program: 'spl-token' } }]);
+    }
+  });
+
+  it('scores an authority the mint account shows open as risk, with its floor', () => {
+    const result = assess({
+      tokenInfo: emptyAuthorities,
+      mintAccount: mintAccount({ program: 'spl-token-2022', freezeAuthority: HOLDER }),
+    });
+    const finding = findingOf(result, 'freezeAuthority');
+    expect(finding).toMatchObject({ status: 'risk', level: 1, measured: { freezeAuthority: HOLDER } });
+    expect(finding.floor).toMatchObject({ triggered: true, reason: 'OPEN_FREEZE_AUTHORITY' });
+    expect(finding.sources[0]?.endpointId).toBe('solana-rpc-mint-account');
+    expect(noteCodes(result, 'freezeAuthority')).toContain('AUTHORITY_FROM_RPC');
+    expect(result.score).toBeGreaterThanOrEqual(RISK_CONFIG.rules.freezeAuthority.floor?.minScore ?? Infinity);
+  });
+
+  it('keeps CoinGecko first when it states the authority', () => {
+    const result = assess({
+      tokenInfo: tokenInfo({ mint_authority: 'no', freeze_authority: 'no' }),
+      mintAccount: mintAccount({ mintAuthority: HOLDER }),
+    });
+    expect(findingOf(result, 'mintAuthority')).toMatchObject({ status: 'ok', measured: { mint_authority: 'no' } });
+    expect(noteCodes(result, 'mintAuthority')).not.toContain('AUTHORITY_FROM_RPC');
+  });
+
+  it('stays unknown, never safe, when neither source has the authority', () => {
+    const notSet = assess({ tokenInfo: emptyAuthorities });
+    const failed = assess({
+      tokenInfo: emptyAuthorities,
+      mintAccount: unavailable('solana-rpc-mint-account', 'rate_limited'),
+    });
+    expect(findingOf(notSet, 'mintAuthority')).toMatchObject({ status: 'unknown', unknownReason: 'missing_field' });
+    // The mint account is only named as a source when it was really asked.
+    expect(findingOf(notSet, 'mintAuthority').sources.map((s) => s.endpointId)).toEqual(['token-info']);
+    expect(findingOf(failed, 'mintAuthority')).toMatchObject({ status: 'unknown', unknownReason: 'rate_limited' });
+    expect(findingOf(failed, 'mintAuthority').sources.map((s) => s.endpointId)).toEqual([
+      'token-info',
+      'solana-rpc-mint-account',
+    ]);
+    for (const result of [notSet, failed]) {
+      expect(result.range.max).toBeGreaterThanOrEqual(RISK_CONFIG.rules.freezeAuthority.floor?.minScore ?? Infinity);
+    }
   });
 });
 
@@ -229,7 +293,7 @@ describe('pitfall: inflated pool reserves (wash-traded pairs) -> exit liquidity'
     expect(exit.measured).toMatchObject({ exitLiquidityUsd: 3_000_000, poolsWithoutComposition: 1 });
     expect(exit.notes).toContainEqual({
       code: 'EXIT_LIQUIDITY_PARTIAL',
-      params: { poolsWithoutComposition: 1, reason: 'not_returned' },
+      params: { poolsWithoutComposition: 1, poolsWithoutVolume: 0, reason: 'not_returned' },
     });
   });
 
@@ -238,6 +302,113 @@ describe('pitfall: inflated pool reserves (wash-traded pairs) -> exit liquidity'
     const result = assess(poolSections([{ address: 'P', side: 'quote', buys: 10, sells: 90 }]));
     expect(findingOf(result, 'sellPressurePools').measured).toMatchObject({ buys: 10, sells: 90 });
     expect(findingOf(result, 'priceChange24h').measured).toMatchObject({ priceChangePercent: 2 });
+  });
+});
+
+describe('pitfall: dead pools with stale or one-sided reserves (no 24h volume) -> active pools only', () => {
+  // Measured on Bonk (docs/endpoints.md, Note 9): a Bonk / USDC pool with zero 24h volume held about
+  // $220k on its USDC side and a Bonk / USDT pool with a $98k reserve had $126 of USDT.
+  const deadAndLive = () =>
+    assess(
+      poolSections([
+        { address: 'LIVE', name: 'TST / SOL', exitUsd: '40000', priceChange: '-30' },
+        { address: 'DEAD', name: 'TST / USDC', pair: USDC, volume: '0.0', exitUsd: '900000', priceChange: '0', sus: 25 },
+      ]),
+    );
+
+  it('never counts a trusted pool without 24h volume, whatever its reserve', () => {
+    const exit = findingOf(deadAndLive(), 'exitLiquidity');
+    expect(exit.measured).toMatchObject({
+      exitLiquidityUsd: 40_000,
+      trustedPairPools: 2,
+      inactivePairPools: 1,
+      poolsCounted: 1,
+    });
+    expect(exit.notes).toContainEqual({
+      code: 'INACTIVE_POOLS_NOT_COUNTED',
+      params: { count: 1, largest: [expect.objectContaining({ address: 'DEAD', volumeH24Usd: 0 })] },
+    });
+    // The step for "below $50,000", not the one the dead pool's $900k would reach.
+    expect(exit.step).toMatchObject({ compare: 'below', threshold: 50_000 });
+  });
+
+  it('picks the reference pool among active pools only, so the price comes from a traded pool', () => {
+    const result = deadAndLive();
+    expect(findingOf(result, 'exitLiquidity').measured).toMatchObject({ referencePoolAddress: 'LIVE' });
+    expect(findingOf(result, 'priceChange24h')).toMatchObject({
+      status: 'risk',
+      measured: { priceChangePercent: -30 },
+      notes: [{ code: 'MEASURED_IN_POOL', params: { name: 'TST / SOL', address: 'LIVE' } }],
+    });
+  });
+
+  it('still reads community reports on a dead trusted pool: a report is a warning either way', () => {
+    expect(findingOf(deadAndLive(), 'communityReports')).toMatchObject({ status: 'risk', measured: { susReports: 25 } });
+  });
+
+  it('says "no trades in 24 hours", not "liquidity pulled", when every trusted pool is inactive', () => {
+    const result = assess(poolSections([{ address: 'DEAD', volume: '0', exitUsd: '900000' }]));
+    expect(findingOf(result, 'exitLiquidity')).toMatchObject({
+      status: 'risk',
+      level: 1,
+      measured: expect.objectContaining({ exitLiquidityUsd: 0, trustedPairPools: 1, inactivePairPools: 1 }),
+    });
+    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 80, reason: 'NO_ACTIVE_EXIT' });
+    expect(result.score).toBeGreaterThanOrEqual(80);
+    // Nothing to compare the volume or read the price against: not applicable, never a guess.
+    expect(findingOf(result, 'volumeToLiquidity')).toMatchObject({ status: 'unknown', unknownReason: 'not_applicable' });
+    expect(findingOf(result, 'priceChange24h')).toMatchObject({ status: 'unknown', unknownReason: 'not_applicable' });
+  });
+
+  it('keeps "liquidity pulled" when an active trusted pool exists but is drained', () => {
+    const result = assess(
+      poolSections([
+        { address: 'DRAINED', exitUsd: '0.5' },
+        { address: 'DEAD', pair: USDC, volume: '0', exitUsd: '900000' },
+      ]),
+    );
+    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 80, reason: 'LIQUIDITY_PULLED' });
+  });
+
+  it('treats an unreadable volume as unknown activity: not counted, not inactive, and a lower bound', () => {
+    const result = assess(
+      poolSections([
+        { address: 'LIVE', exitUsd: '3000000' },
+        { address: 'NO_VOLUME', pair: USDC, volume: null },
+      ]),
+    );
+    const exit = findingOf(result, 'exitLiquidity');
+    expect(exit.measured).toMatchObject({ exitLiquidityUsd: 3_000_000, poolsWithoutVolume: 1, inactivePairPools: 0 });
+    expect(exit.notes).toContainEqual({
+      code: 'EXIT_LIQUIDITY_PARTIAL',
+      params: { poolsWithoutComposition: 0, poolsWithoutVolume: 1, reason: 'volume_unreadable' },
+    });
+  });
+
+  it('is unknown, never 0, when the only trusted pool has an unreadable volume', () => {
+    const result = assess(poolSections([{ address: 'NO_VOLUME', volume: null }]));
+    expect(findingOf(result, 'exitLiquidity')).toMatchObject({ status: 'unknown', unknownReason: 'missing_field' });
+    expect(result.floorsApplied).toEqual([]);
+    expect(result.range.max).toBeGreaterThanOrEqual(80);
+  });
+
+  it('gives an exact exit liquidity when the scan stopped where the active pools end', () => {
+    const result = assess(poolSections([{ address: 'LIVE' }], { scan: 'active_pools_ended' }));
+    expect(noteCodes(result, 'exitLiquidity')).not.toContain('POOL_SCAN_INCOMPLETE');
+    expect(noteCodes(result, 'sellPressurePools')).not.toContain('POOL_SCAN_INCOMPLETE');
+    // Pool age reads every pool, so for it the scan is still incomplete.
+    expect(findingOf(result, 'poolAge').notes).toContainEqual({
+      code: 'POOL_SCAN_INCOMPLETE',
+      params: { scope: 'all', poolsScanned: 1, pagesFetched: 1, stopReason: 'active_pools_ended' },
+    });
+  });
+
+  it('gives a lower bound when the page budget ran out before the active pools ended', () => {
+    const result = assess(poolSections([{ address: 'LIVE' }], { scan: 'page_limit' }));
+    expect(findingOf(result, 'exitLiquidity').notes).toContainEqual({
+      code: 'POOL_SCAN_INCOMPLETE',
+      params: { scope: 'active', poolsScanned: 1, pagesFetched: 20, stopReason: 'page_limit' },
+    });
   });
 });
 
@@ -261,7 +432,7 @@ describe('pitfall: pool age', () => {
   });
 
   it('marks the age as a lower bound and reports an incomplete pool scan', () => {
-    const result = assess(poolSections([{ address: 'P' }], { complete: false }));
+    const result = assess(poolSections([{ address: 'P' }], { scan: 'page_limit' }));
     const age = findingOf(result, 'poolAge');
     expect(age.notes).toContainEqual({
       code: 'AGE_IS_LOWER_BOUND',

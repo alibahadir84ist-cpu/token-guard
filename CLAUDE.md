@@ -1,21 +1,22 @@
 # Token Guard
 
-"Long Tail" hackathon projesi (CoinGecko API x Superteam, Solana). Son teslim: **15 Aralık 2026**.
+"Long Tail" hackathon project (CoinGecko API x Superteam, Solana). Deadline: **15 December 2026**.
 
-Token Guard, Solana token'ları için bir güvenlik asistanıdır. Kullanıcı bir Solana token adresi girer. Uygulama CoinGecko API'den on-chain verileri çeker, 0-100 arası açıklanabilir bir risk skoru hesaplar ve sade bir Türkçe veya İngilizce rapor verir. Hedef kullanıcı, kriptoya yeni başlamış ve bir token almadan önce "bu güvenli mi?" diye soran kişidir.
+Token Guard is a security assistant for Solana tokens. The user enters a Solana token address. The app pulls on-chain data from the CoinGecko API, computes an explainable risk score from 0 to 100 and gives a plain report in Turkish or English. The target user is someone new to crypto who asks "is this safe?" before buying a token.
 
-## Dil
+## Language
 
-- Kullanıcıya yapılan açıklamalar **Türkçe**.
-- Kod, kod yorumları, commit mesajları ve tanımlayıcılar **İngilizce**.
+- **Everything in the repo is in English:** README.md, CLAUDE.md, docs/, code, comments, tests, commit messages, error messages and logs. Tests contain Turkish only where they check Turkish product text.
+- The report text the product shows to users stays in **Turkish and English** ([packages/core/src/report/glossary.ts](packages/core/src/report/glossary.ts)). The web UI's default language is **English**; Turkish can be selected.
+- **Talk to the user in Turkish** in the chat.
 
-## Parçalar (Telegram botu yok)
+## Parts (no Telegram bot)
 
-1. **packages/core**: CoinGecko istemcisi, risk motoru ve rapor üretici. Bu paketi API sunucusu kullanır.
-2. **apps/api**: Küçük bir Express sunucusu. Web sayfası adresi buraya gönderir, sunucu core'u çağırır. CoinGecko anahtarı **sadece burada** bulunur.
-3. **apps/web**: Vite + React ile basit web sayfası. İçinde adres kutusu, rapor kartı ve TR/EN seçimi olacak. Ayrıca Solana cüzdanı bağlanacak (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter) ve cüzdandaki tüm SPL token'lar tek seferde taranacak. Web sayfası CoinGecko'ya **asla doğrudan** gitmez.
+1. **packages/core**: CoinGecko client, risk engine and report generator. The API server uses this package.
+2. **apps/api**: A small Express server. The web page sends the address here, and the server calls core. The CoinGecko key lives **only here**.
+3. **apps/web**: A simple web page with Vite + React. It has an address box, a report card and a TR/EN switch. A Solana wallet will also be connected (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter), and every SPL token in the wallet will be scanned in one go. The web page **never** goes to CoinGecko directly.
 
-## Klasör yapısı
+## Folder structure
 
 ```
 token-guard/
@@ -27,134 +28,165 @@ token-guard/
 ├─ eslint.config.js             # ESLint 10 flat config (+ react-hooks for apps/web)
 ├─ vitest.config.ts             # Vitest 5 projects: packages/*, apps/*
 ├─ .env.example                 # fake placeholder values only
+├─ fixtures/demo/               # saved `assess --json` runs for demos and tests (NIGHT before/after the pull)
 ├─ packages/core/
-│  ├─ src/coingecko/            # client (cache, rate limit, onchain + core roots), endpoints, snapshot, raw types
-│  ├─ src/risk/config.ts        # THE single file for rule weights, thresholds, floors, bands
-│  ├─ src/risk/facts.ts         # raw sections -> normalized facts (exit liquidity, perspective, trade flow, issuer)
+│  ├─ src/coingecko/            # client (cache, rate limit, onchain + core roots), endpoints, snapshot (pool scan), numbers, raw types
+│  ├─ src/risk/config.ts        # THE single file for rule weights, thresholds, floors, bands and the pool scan budget
+│  ├─ src/risk/facts.ts         # raw sections -> normalized facts (exit liquidity, pool activity, perspective, trade flow, issuer)
 │  ├─ src/risk/rules.ts         # one deterministic rule per config entry -> Finding (sources, threshold, notes)
 │  ├─ src/risk/score.ts         # findings -> score, band, confidence, min-max range, floors
 │  ├─ src/risk/engine.ts        # assessToken(snapshot) -> RiskAssessment
 │  ├─ src/solana/address.ts     # base58 address validation
+│  ├─ src/solana/rpc.ts         # Solana JSON-RPC: mint account (getAccountInfo) when CoinGecko leaves an authority empty
 │  ├─ src/env.ts                # loads <repo root>/.env, builds the client
 │  ├─ src/attribution.ts        # "Data provided by CoinGecko" + link
-│  ├─ src/report/glossary.ts    # ALL user-facing TR/EN wording (bands, rules, unknown reasons, lines)
+│  ├─ src/report/glossary.ts    # ALL user-facing TR/EN report wording (bands, rules, unknown reasons, lines)
 │  ├─ src/report/format.ts      # Intl number/time formats per language; lower bounds rounded down
-│  ├─ src/report/report.ts      # buildReport(assessment, lang) -> TokenReport; renderReportText()
+│  ├─ src/report/report.ts      # buildReport(assessment, lang) -> TokenReport { summary, details }; renderReportText()
 │  ├─ scripts/fetch-raw.ts      # prints raw CoinGecko data for one token
 │  ├─ scripts/assess.ts         # runs the risk engine on tokens, prints findings + comparison table
 │  ├─ scripts/report.ts         # prints TR/EN reports, live or from saved `assess --json` output
-│  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/
+│  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/, test/solana/
 ├─ apps/api/                    # Express: src/app.ts (createApp), src/server.ts, test/
 └─ apps/web/                    # Vite + React: index.html, src/, test/
 ```
 
-## Komutlar (repo kökünden)
+## Commands (from the repo root)
 
-| Komut | Ne yapar |
+| Command | What it does |
 | - | - |
-| `npm test` | Tüm workspace testleri (Vitest) |
+| `npm test` | All workspace tests (Vitest) |
 | `npm run lint` | ESLint |
-| `npm run typecheck` | Her workspace'te `tsc --noEmit` |
-| `npm run check` | Sırayla lint, typecheck ve test |
-| `npm run fetch:raw -- <adres> [--json]` | Bir token'ın ham CoinGecko verisini yazdırır |
-| `npm run assess -- <adres...> [--json] [--max-pages=N]` | Risk motorunu çalıştırır: bulgular, kaynaklar, eşikler, karşılaştırma tablosu |
-| `npm run report -- <adres...> [--lang=tr] [--details]` | Türkçe ve İngilizce raporu yazdırır (`--lang` ile tek dil) |
-| `npm run report -- --from=<dosya.json>` | Kayıtlı `assess --json` çıktısından raporu API'ye gitmeden yazdırır |
-| `npm run dev -w @token-guard/api` | API'yi başlatır (port 8787) |
-| `npm run dev -w @token-guard/web` | Web'i başlatır (`/api` isteklerini 8787'ye yönlendirir) |
+| `npm run typecheck` | `tsc --noEmit` in every workspace |
+| `npm run check` | lint, typecheck and test, in that order |
+| `npm run fetch:raw -- <address> [--json]` | Prints a token's raw CoinGecko data |
+| `npm run assess -- <address...> [--json] [--max-pages=N]` | Runs the risk engine: findings, sources, thresholds, comparison table |
+| `npm run report -- <address...> [--lang=tr] [--details]` | Prints the summary of the Turkish and English reports; `--details` prints the full report (`--lang` for one language) |
+| `npm run report -- --from=<file.json>` | Prints the report from a saved `assess --json` output without calling the API (e.g. `fixtures/demo/`) |
+| `npm run dev -w @token-guard/api` | Starts the API (port 8787) |
+| `npm run dev -w @token-guard/web` | Starts the web app (proxies `/api` requests to 8787) |
 
-## Kurallar (zorunlu)
+## Rules (mandatory)
 
-### Risk skoru
-- Skor tamamen **kurala dayalı ve deterministiktir**. Her kuralın ağırlığı ve eşiği **tek bir config dosyasında** durur.
-- Raporda her madde, hangi veriden (endpoint + alan) ve hangi kuraldan geldiğini gösterir. **Rakam uydurulmaz.**
-- Veri yoksa "**bilinmiyor**" denir ve skor bunu belirsizlik olarak gösterir. **Asla tahmin edilmez.** Core'da her bölüm `SectionResult` olarak döner (`ok` veya `unavailable` + sebep); bu yapı korunmalı.
-- Skor = veri olan kuralların ağırlıklı ortalaması. Yanında güven (verisi olan ağırlık payı) ve min-max aralığı verilir. Bilinmeyen kurallar aralığın üst sınırını yükseltir; eksik veri bir token'ı **asla daha güvenli göstermez**.
-- Kural kodunda ayar sayısı bulunmaz. Ağırlık, eşik ve taban skorların hepsi `packages/core/src/risk/config.ts` içindedir.
-- **Ek sinyaller** (topluluk raporları, GT skor detayı) config'de `extra: true` olarak işaretlenir. Ağırlıkları `maxExtraWeight` değerini aşamaz ve her birinin testi vardır. Kilitli likidite ve honeypot sinyalleri kaldırıldı; nedenleri [docs/endpoints.md](docs/endpoints.md) içindeki "Kaldırılan sinyaller" bölümünde.
-- **Likidite = çıkış likiditesi.**
-  - Sayılan havuzlar: sadece karşı token'ı config'deki güvenilir quote listesinde olanlar. Liste `exitLiquidity.trustedQuoteTokens` (SOL, USDC, USDT, JitoSOL, bSOL, mSOL, JupSOL) ve mint adresiyle eşleşir.
-  - Sayılan taraf: sadece karşı token'ın tarafı (pools/multi `include_composition=true`). Token'ın kendi tarafı ve `reserve_in_usd` sayılmaz.
-  - Referans havuz: çıkış likiditesi en yüksek havuz.
-  - Listeye eklenecek her mint iki yönlü doğrulanır: token info (sembol, coin id, `gt_verified`) ve `/coins/{id}` içindeki `platforms.solana`.
-- **Çıkış likiditesi tabanları** (`exitLiquidity.exitFloors`):
-  - 1.000 $'ın altı en az 80 puan (`LIQUIDITY_PULLED`, "likidite çekilmiş", "çok yüksek risk").
-  - 10.000 $'ın altı en az 50 puan.
-  - Güvenilir eşli havuz hiç yoksa taban aynıdır, gerekçe `NO_TRUSTED_EXIT` olur.
-- **Satış baskısı:** Son işlemlerin penceresi 1 saatten kısaysa (`sellPressureTrades.shortWindow`) ana kaynak havuzların 24 saatlik sayılarıdır. Son işlemler sadece destekleyicidir (ağırlık 1). Pencere süresi raporda her zaman gösterilir.
-- **Yaş tabanı:** 1 günden genç token en az 50 puan, 7 günden genç token en az 30 puan alır (`poolAge.ageFloors`). Gerekçe kodu `VERY_NEW_TOKEN` ("çok yeni token"). Her taban bir gerekçe koduyla raporlanır (`floorsApplied[].reason`).
+### Risk score
+- The score is fully **rule-based and deterministic**. Each rule's weight and threshold sit in **a single config file**.
+- In the report, every item shows which data (endpoint + field) and which rule it came from. **No number is made up.**
+- If data is missing, the report says "**unknown**" and the score shows it as uncertainty. **Never guess.** In core every section comes back as a `SectionResult` (`ok` or `unavailable` + reason); this structure must be kept.
+- Score = weighted average of the rules that have data. A confidence (the share of the weight that has data) and a min-max range come with it. Unknown rules raise the top of the range; missing data **never makes a token look safer**.
+- Rule code holds no tuning numbers. Weights, thresholds and floor scores all live in `packages/core/src/risk/config.ts`.
+- **Extra signals** (community reports, GT score details) are marked `extra: true` in the config. Their weights cannot exceed `maxExtraWeight`, and each has a test. The locked liquidity and honeypot signals were removed; the reasons are in the "Removed signals" section of [docs/endpoints.md](docs/endpoints.md).
+- **Liquidity = exit liquidity.**
+  - Counted pools: only those whose counterpart is on the trusted quote list in the config. The list is `exitLiquidity.trustedQuoteTokens` (SOL, USDC, USDT, JitoSOL, bSOL, mSOL, JupSOL), matched by mint address.
+  - Active pools only: a pool counts only if its 24h volume is above `poolScan.inactiveMaxVolumeUsd` (0). An inactive pool's reserve can be stale or one-sided, so it is left out (`INACTIVE_POOLS_NOT_COUNTED`). A pool whose volume cannot be read is not counted either, does not stop the scan, and makes exit liquidity a lower bound.
+  - Counted side: only the counterpart's side (pools/multi `include_composition=true`). The token's own side and `reserve_in_usd` are not counted.
+  - Reference pool: the active pool with the highest exit liquidity.
+  - Every mint added to the list is checked both ways: token info (symbol, coin id, `gt_verified`) and `platforms.solana` in `/coins/{id}`.
+- **Pool scan** (`poolScan`): pages are walked until the list ends, until the first page that lists an inactive pool (the endpoint lists active pools first; measured, [docs/endpoints.md](docs/endpoints.md) Note 9), or until `poolScan.maxPages` (pro 20, keyless 3). Exit liquidity is exact once the active pools end and a lower bound ("at least") when the page budget runs out first.
+- **Exit liquidity floors** (`exitLiquidity.exitFloors`):
+  - Below $1,000: at least 80 points (`LIQUIDITY_PULLED`, "liquidity pulled", "very high risk").
+  - Below $10,000: at least 50 points.
+  - If there is no trusted-pair pool at all, the floor is the same, and the reason is `NO_TRUSTED_EXIT`.
+  - If trusted-pair pools exist but none is active, the floor is the same, and the reason is `NO_ACTIVE_EXIT` ("no trades in its trusted pools for 24 hours").
+- **Sell pressure:** If the window of the recent trades is shorter than 1 hour (`sellPressureTrades.shortWindow`), the main source is the 24h counts of the pools. Recent trades only support (weight 1). The window length is always shown in the report.
+- **Age floor:** A token younger than 1 day gets at least 50 points, a token younger than 7 days at least 30 points (`poolAge.ageFloors`). Reason code `VERY_NEW_TOKEN` ("very new token"). Every floor is reported with a reason code (`floorsApplied[].reason`).
+- **Mint and freeze authority:** CoinGecko's `"yes"` / `"no"` answer is used first. If CoinGecko leaves the field empty and `SOLANA_RPC_URL` is set, the mint account is read from Solana RPC (`getAccountInfo`, jsonParsed; SPL Token and Token-2022). `null` means the authority was removed (closed). The source is written in the report as "Solana RPC (mint account)" (note code `AUTHORITY_FROM_RPC`). If neither source has it, the report says "unknown"; it is never taken as closed.
 
-### LLM özeti (isteğe bağlı)
-- `ANTHROPIC_API_KEY` tanımlıysa LLM rapor metnini daha doğal yazar, ama **sadece motorun verdiği rakamları** kullanır.
-- Tanımlı değilse şablon tabanlı rapor kullanılır. Uygulama LLM olmadan **tam çalışır**.
+### LLM summary (optional)
+- If `ANTHROPIC_API_KEY` is set, an LLM writes the report text more naturally, but uses **only the figures the engine gives**.
+- If it is not set, the template-based report is used. The app works **fully without an LLM**.
 
-### Anahtarlar ve güvenlik (anahtar sızarsa hackathon'dan elenir)
-- Anahtarlar **sadece `.env`** dosyasında durur. `.env` `.gitignore`'dadır. Repoda yalnızca sahte değerli `.env.example` bulunur.
-- Hiçbir anahtar **koda, loga, teste, commit'e veya sohbete** yazılmaz. Testlerde sadece açıkça sahte değerler (`CG-test-not-a-real-key...`) kullanılır.
-- `.env` içeriği okunmaz ve yazdırılmaz. Gerekirse sadece değişken **adları** kontrol edilir.
-- İstemci anahtarı ES private field'da (`#apiKey`) tutar, sadece başlıkta gönderir ve hata mesajlarında maskeler. Bu davranışın testleri var, kaldırılmamalı.
+### Keys and security (a leaked key gets the project disqualified from the hackathon)
+- Keys live **only in `.env`**. `.env` is in `.gitignore`. The repo holds only `.env.example`, with fake values.
+- No key is ever written into **code, logs, tests, commits or the chat**. Tests use only obviously fake values (`CG-test-not-a-real-key...`).
+- The content of `.env` is never read or printed. If needed, only the variable **names** are checked.
+- The client keeps the key in an ES private field (`#apiKey`), sends it only in the header and masks it in error messages. This behaviour has tests; they must not be removed.
+- `SOLANA_RPC_URL` is also treated as a secret, because a provider URL can carry `?api-key=`. The RPC client keeps the URL in a private field (`#url`). The URL never reaches error messages, the snapshot, logs or the report; the path in the snapshot is just `getAccountInfo/<mint>`. This has tests too.
 
 ### CoinGecko API
-- Paid (Analyst) anahtar kullanılır. Taban adres `https://pro-api.coingecko.com/api/v3` (onchain için `/onchain` eklenir), başlık `x-cg-pro-api-key` (docs'tan doğrulandı). Query string ile kimlik doğrulama **kullanılmaz**.
-- İstekler önbelleğe alınır: aynı istek **60 sn** saklanır, eşzamanlı aynı istekler tek isteğe birleştirilir.
-- Rate limit'e uyulur: istemci tarafında `COINGECKO_RATE_LIMIT_PER_MIN` (varsayılan 30). 429 alınırsa `Retry-After` beklenir ve bir kez tekrar denenir. Başlık 0 ya da geçersizse pro modda 2 sn, anahtarsız modda 60 sn beklenir.
-- Endpoint veya alan **tahmin edilmez**. Yeni bir alan gerekiyorsa önce dokümantasyondan doğrulanır: endpoint sayfasının sonuna `.md` eklenerek fetch edilir (ör. `https://docs.coingecko.com/reference/token-info-contract-address.md`) veya docs MCP aranır (`https://docs.coingecko.com/mcp`, araç adı **`search_coingecko_api`**). Sonra [docs/endpoints.md](docs/endpoints.md) güncellenir.
-- **Anahtarsız geliştirme modu = "sınırlı mod":** `COINGECKO_API_KEY` boşsa istemci onchain için `https://api.geckoterminal.com/api/v2`, coin data için `https://api.coingecko.com/api/v3` adresini kullanır. Analyst+ endpoint'ler bu modda çağrılmaz, `requires_api_key` olarak raporlanır. Bu mod **asla sessizce devreye girmez**: script'ler ve API sunucusu açılışta uyarır, `RiskAssessment.limitedMode.active` true olur. Herkese açık API'nin IP başına sınırı ölçüldü: istekler dakikada 4'e (15 sn arayla) yavaşlatılır ve havuz taraması 3 sayfayla sınırlıdır ([docs/endpoints.md](docs/endpoints.md), Not 3). **Arayüz ve rapor bunu "sınırlı mod" olarak açıkça göstermek zorundadır** (sonraki aşamaların gereksinimi).
-- **Havuz sayılarının bakış açısı:** Token pools endpoint'i `transactions` ve `price_change_percentage` değerlerini sorgulanan token için verir. Pools multi ve pool endpoint'leri ise base token için verir. Bu bilgi `EndpointSpec.poolFiguresPerspective` içinde tutulur; çevirme işlemi buna göre yapılır.
+- The paid (Analyst) key is used. Base URL `https://pro-api.coingecko.com/api/v3` (`/onchain` is added for onchain), header `x-cg-pro-api-key` (verified in the docs). Authentication by query string is **not** used.
+- Requests are cached: the same request is kept for **60 s**, and identical concurrent requests are merged into one.
+- The rate limit is respected: client-side `COINGECKO_RATE_LIMIT_PER_MIN` (default 30). On a 429, `Retry-After` is honoured and the request is retried once. If the header is 0 or invalid, the client waits 2 s in pro mode and 60 s in keyless mode.
+- Endpoints and fields are **never guessed**. If a new field is needed, it is first verified in the documentation: fetch the endpoint page with `.md` appended (e.g. `https://docs.coingecko.com/reference/token-info-contract-address.md`) or search the docs MCP (`https://docs.coingecko.com/mcp`, tool name **`search_coingecko_api`**). Then update [docs/endpoints.md](docs/endpoints.md).
+- **Keyless development mode = "limited mode":** If `COINGECKO_API_KEY` is empty, the client uses `https://api.geckoterminal.com/api/v2` for onchain and `https://api.coingecko.com/api/v3` for coin data. Analyst+ endpoints are not called in this mode; they are reported as `requires_api_key`. This mode **never kicks in silently**: the scripts and the API server warn at startup, and `RiskAssessment.limitedMode.active` is true. The public API's per-IP limit was measured: requests are slowed to 4 a minute (15 s apart) and the pool scan is limited to 3 pages ([docs/endpoints.md](docs/endpoints.md), Note 3). **The UI and the report must show it clearly as "limited mode"** (a requirement for later phases).
+- **Perspective of pool figures:** The token pools endpoint gives `transactions` and `price_change_percentage` for the queried token. The pools multi and pool endpoints give them for the base token. This is kept in `EndpointSpec.poolFiguresPerspective`, and flipping follows it.
 
-### Kullanıcıya gösterilen her çıktı
-- CoinGecko verisi gösterilen **her yerde** kaynak gösterimi olur: "**Data provided by CoinGecko**" + `https://www.coingecko.com` linki ([attribution guide](https://brand.coingecko.com/resources/attribution-guide)).
-- Raporlarda kısa bir uyarı satırı bulunur: bu bir güvenlik aracıdır, **yatırım tavsiyesi değildir**.
+### Every output shown to users
+- Wherever CoinGecko data is shown, there is attribution: "**Data provided by CoinGecko**" + a link to `https://www.coingecko.com` ([attribution guide](https://brand.coingecko.com/resources/attribution-guide)).
+- Reports carry a short disclaimer line: this is a security tool, **not investment advice**.
 
-### Rapor (`src/report/`)
-- Şablon tabanlıdır ve sadece `RiskAssessment` içindeki rakamları kullanır. Rapor yapısal bir `TokenReport` döndürür; web arayüzü ve ileride eklenecek LLM katmanı bunu kullanır.
-- Raporun bölümleri:
-  - en üstte tek cümlelik karar (bant + skor + tetiklenen tabanların gerekçeleri),
-  - skor satırı (güven, aralık),
-  - sınırlı mod uyarısı (sadece aktifken),
-  - bilinmeyenler,
-  - en fazla 3 risk (önce tetiklenen tabanlar, sonra puan; liste doldurulmaz; sadece destekleyici son işlemler sıralamaya girmez),
-  - satış baskısı bloğu (işlem penceresi her zaman görünür),
-  - bilgi satırları,
-  - kaynak gösterimi ve uyarı satırı.
-- Her maddede kaynak (endpoint + alanlar), kural ve eşleşen eşik bulunur. Eşik, `Finding.step` alanından okuyucunun dilinde yazılır.
-- Kullanıcıya giden bütün metin `glossary.ts` içindedir. Türkçe kalıplarda sayıya ek getirilmez ("Etiket: değer").
-- Alt sınırlar (yaş, dolar, süre) aşağı yuvarlanır. Taşınmayan bir rakam "bilinmiyor" yazılır.
+### Report (`src/report/`)
+- It is template-based and uses only the figures in `RiskAssessment`. `TokenReport` has two layers: `summary` (the default view) and `details`. The web UI shows them separately; the future LLM layer will use the same structure. The attribution (`attribution`) and the disclaimer (`disclaimer`) sit under both views.
+- The **summary** is written in plain language. It has no technical terms such as source, rule, threshold, confidence, range or endpoint names. Its parts:
+  - a one-sentence verdict: the band, the score and the reasons of triggered floors; if missing data could raise the band, the top of the range is added too,
+  - the limited-mode line (only when active),
+  - the "Some data is missing" line: only when confidence is below `config.summary.minConfidence` (80%); the missing topics are named in plain words,
+  - at most 3 risks, with their figures:
+    - triggered floors first, then points;
+    - the list is never padded, and recent trades that only support are not listed;
+    - rules in `config.summary.technicalRules` (gtScoreDetails, gtScore, volumeToLiquidity) are listed only if they change the band;
+    - exit liquidity is explained in one short sentence: "the most money you could take out of the pools by selling the token",
+  - a "What should you do?" line: safety guidance by band. It is not investment advice, and the word "safe" is never used anywhere.
+  - Sell pressure that is not a risk does not appear in the summary.
+- The **details** contain:
+  - the score line (confidence, range) and its explanation,
+  - the sources that could not be reached in limited mode,
+  - the unknowns,
+  - every risk (with floor notes),
+  - the sell-pressure block: the trades window is always visible; when there is no risk, "-" is used instead of ✓,
+  - info lines, other checks and the data time.
 
-### Çalışma şekli
-- Küçük ve çalışan adımlarla ilerlenir. Her aşamanın sonunda `npm run check` çalıştırılır, yapılanlar 2-3 cümleyle özetlenir ve **durulur**. Kullanıcı onaylamadan sonraki aşamaya geçilmez.
-- Builder Kit örneklerinden fikir alınabilir, ama kopyalayıp yeniden boyamak yasaktır (jüri bunu reddediyor).
-- Commit sadece kullanıcı isterse yapılır.
+  Each item has its source (endpoint + fields; "Solana RPC (mint account)" for the mint account), its rule and the matched threshold. The threshold is worded in the reader's language from `Finding.step`. The long definition of exit liquidity is here too.
+- In the CLI, `npm run report` prints the summary and `--details` the full report.
+- All report text shown to users lives in `glossary.ts`. Turkish templates never attach a suffix to a number ("Label: value") and speak to the reader as "sen".
+- Lower bounds (age, dollars, duration) are rounded down. A figure that is not carried is written as "unknown".
 
-## Teknik notlar
+### Way of working
+- Work in small, working steps. At the end of each phase, run `npm run check`, summarize what was done in 2-3 sentences and **stop**. Do not move to the next phase without the user's approval.
+- Ideas may be taken from the Builder Kit examples, but copying and repainting them is forbidden (the jury rejects it).
+- Commit only when the user asks.
 
-- Node ≥ 22, ESM (`"type": "module"`), TS `moduleResolution: bundler`. TS dosyaları `tsx` ile çalışır. Core, `exports` alanı üzerinden TS kaynağını doğrudan dışa verir (build adımı yok).
-- **TypeScript 6:** `types` varsayılanı artık `[]`. Her paketin tsconfig'inde gerekli tipler açıkça yazılır (`node`, `vite/client`).
-- **Vitest 5:** Kökteki `test.projects` her workspace'i ayrı proje olarak çalıştırır; proje adı `package.json`'daki `name` alanından gelir. Web testleri jsdom yerine `react-dom/server` ile yazılır.
-- **ESLint 10:** flat config. `typescript-eslint` recommended, web için `reactHooks.configs.flat.recommended` kullanılır.
-- Sayısal CoinGecko alanları yüksek hassasiyetli **string** olarak gelir; ham haliyle saklanır, dönüşüm motorda yapılır.
-- Bilinen veri tuzakları [docs/endpoints.md](docs/endpoints.md) içindeki "Uyarı ve ele alınışı" sütununda listelenir:
-  - şişirilmiş havuz rezervleri (wash trading; çıkış likiditesiyle elenir),
-  - `pool_created_at` güvenilirliği,
-  - USDC'de authority'lerin açık olması,
-  - işlem `kind` alanının base token'a göre olması,
-  - havuz sayılarının endpoint'e göre farklı bakış açısıyla gelmesi (pools/multi'den sadece composition alanları okunur),
-  - 300 işlemin yüksek hacimli token'larda sadece birkaç saniyeyi kapsaması,
-  - `label` alanının boş gelmesi.
+## Technical notes
 
-  Her tuzağın [packages/core/test/risk/pitfalls.test.ts](packages/core/test/risk/pitfalls.test.ts) içinde en az bir testi vardır.
+- Node ≥ 22, ESM (`"type": "module"`), TS `moduleResolution: bundler`. TS files run with `tsx`. Core exports its TS source directly through the `exports` field (no build step).
+- **TypeScript 6:** the `types` default is now `[]`. Each package's tsconfig lists the types it needs explicitly (`node`, `vite/client`).
+- **Vitest 5:** The root `test.projects` runs every workspace as its own project; the project name comes from the `name` field in `package.json`. Web tests are written with `react-dom/server` instead of jsdom.
+- **ESLint 10:** flat config. `typescript-eslint` recommended; for web, `reactHooks.configs.flat.recommended`.
+- Numeric CoinGecko fields arrive as high-precision **strings**; they are stored raw, and conversion happens where a figure is used (`coingecko/numbers.ts`).
+- Known data pitfalls are listed in the "Caveat and handling" column of [docs/endpoints.md](docs/endpoints.md):
+  - inflated pool reserves (wash trading; filtered out by exit liquidity),
+  - stale or one-sided reserves of pools with no 24h volume (only active pools count),
+  - reliability of `pool_created_at`,
+  - USDC having open authorities,
+  - the trade `kind` field referring to the base token,
+  - pool figures coming from a different perspective depending on the endpoint (only composition fields are read from pools/multi),
+  - 300 trades covering only a few seconds on high-volume tokens,
+  - the `label` field coming back empty,
+  - CoinGecko leaving the mint and freeze authority fields empty (filled from the mint account).
 
-## Aşama durumu
+  The top pools list is not sorted by liquidity, and active pools come first ([docs/endpoints.md](docs/endpoints.md), Note 9). So the scan stops where the active pools end, and exit liquidity is a lower bound only when the page budget runs out first.
 
-- [x] **Aşama 1:** monorepo iskeleti, `.gitignore`/`.env.example`, bu dosya, `docs/endpoints.md`, ham veri script'i (core). Pro anahtarla canlı doğrulandı. *Onaylandı (2026-12-05).*
-- [x] **Aşama 2:** risk motoru (config + facts + rules + score + engine), tuzak testleri, `assess` CLI, 5 token ile canlı deneme. Kullanıcı kararlarıyla revize edildi (2026-12-05):
-  - çıkış likiditesi,
-  - yaş tabanı,
-  - honeypot ve kilitli likidite kaldırıldı,
-  - `gt_verified` şartı korundu,
-  - boşaltılmış havuz tabanı (`LIQUIDITY_PULLED`), likit stake SOL türevleri ve kısa pencerede satış baskısı eklendi,
-  - sınırlı mod canlı denendi; anahtarsız istekler ölçülen hıza ayarlandı.
+  Each pitfall has at least one test in [packages/core/test/risk/pitfalls.test.ts](packages/core/test/risk/pitfalls.test.ts).
 
-  *Onaylandı (2026-12-05).* Sınırlı modun arayüzde gösterilmesi sonraki aşamalarda.
-- [x] **Aşama 3:** TR/EN rapor modülü (`report/glossary.ts`, `format.ts`, `report.ts`), `report` CLI ve testleri. Bulgular eşleşen eşik adımını yapısal olarak da taşır (`Finding.step`). LLM katmanı henüz yok; isteğe bağlı kalacak. *Kullanıcı onayı bekleniyor.*
-- [ ] Sonraki aşamalar: isteğe bağlı LLM katmanı, API rotası, web arayüzü, cüzdan taraması
+## Phase status
+
+- [x] **Phase 1:** monorepo skeleton, `.gitignore`/`.env.example`, this file, `docs/endpoints.md`, raw data script (core). Verified live with the pro key. *Approved (2026-12-05).*
+- [x] **Phase 2:** risk engine (config + facts + rules + score + engine), pitfall tests, `assess` CLI, live trial with 5 tokens. Revised with the user's decisions (2026-12-05):
+  - exit liquidity,
+  - age floor,
+  - honeypot and locked liquidity removed,
+  - the `gt_verified` requirement kept,
+  - the drained-pool floor (`LIQUIDITY_PULLED`), liquid staking SOL tokens and sell pressure with a short window added,
+  - limited mode tried live; keyless requests set to the measured rate.
+
+  *Approved (2026-12-05).* Showing limited mode in the UI comes in later phases.
+- [x] **Phase 3:** TR/EN report module (`report/glossary.ts`, `format.ts`, `report.ts`), `report` CLI and its tests. Findings also carry the matched threshold step structurally (`Finding.step`). No LLM layer yet; it will stay optional. *Approved (2026-12-05).*
+- [x] **Phase 3 fixes:**
+  - two-layer report (summary + details),
+  - no jargon in the summary,
+  - no ✓ in sell pressure,
+  - exit liquidity explained in one sentence,
+  - Solana RPC fallback for the authorities,
+  - NIGHT demo recordings (`fixtures/demo/`).
+
+  *Approved (2026-12-05).* Then, by the user's decision on the top pools ordering (Note 9): only active pools count and the scan runs until the active pools end (pro budget 20 pages); tried live with Bonk, JUP and USDC. The docs were moved to English.
+- [ ] Next phases: API route and web UI (phase 4), optional LLM layer, wallet scan

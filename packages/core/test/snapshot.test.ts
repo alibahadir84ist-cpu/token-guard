@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CoinGeckoClient, type FetchLike } from '../src/coingecko/client';
 import { MAX_COMPOSITION_POOLS, fetchRawTokenSnapshot } from '../src/coingecko/snapshot';
+import { RISK_CONFIG } from '../src/risk/config';
 import { InvalidAddressError, isSolanaAddress } from '../src/solana/address';
+import { SPL_TOKEN_PROGRAM_ID, SolanaRpcClient } from '../src/solana/rpc';
 
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const SOL = 'So11111111111111111111111111111111111111112';
@@ -21,11 +23,11 @@ function virtualClock() {
   };
 }
 
-/** A pool of the queried token (USDC, base side) against `pair`. */
-const pool = (address: string, pair = OTHER) => ({
+/** A pool of the queried token (USDC, base side) against `pair`; traded in the last 24 hours by default. */
+const pool = (address: string, pair = OTHER, volumeH24: string | null = '1500.25') => ({
   id: `solana_${address}`,
   type: 'pool',
-  attributes: { address, name: 'USDC / PAIR', reserve_in_usd: '1000.5' },
+  attributes: { address, name: 'USDC / PAIR', reserve_in_usd: '1000.5', volume_usd: { h24: volumeH24 } },
   relationships: {
     base_token: { data: { id: `solana_${USDC}`, type: 'token' } },
     quote_token: { data: { id: `solana_${pair}`, type: 'token' } },
@@ -111,12 +113,19 @@ describe('fetchRawTokenSnapshot', () => {
 
     expect(snapshot.mode).toBe('pro');
     expect(snapshot.fetchedAt).toBe('2026-12-05T00:00:00.000Z');
-    const { coinData, ...fetched } = snapshot.sections;
+    const { coinData, mintAccount, ...fetched } = snapshot.sections;
     for (const [name, section] of Object.entries(fetched)) {
       expect(section.status, name).toBe('ok');
     }
     // No coin id and no open authority: the coin categories call is not needed.
     expect(coinData).toMatchObject({ status: 'unavailable', reason: 'skipped' });
+    // CoinGecko left the authorities empty, but no RPC is configured: they stay unknown.
+    expect(mintAccount).toMatchObject({
+      status: 'unavailable',
+      endpointId: 'solana-rpc-mint-account',
+      reason: 'skipped',
+      detail: 'SOLANA_RPC_URL is not set',
+    });
     expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 
@@ -179,6 +188,23 @@ describe('pool composition lookup (exit liquidity)', () => {
     });
     const [call] = multiCalls(fetchMock);
     expect(call?.searchParams.get('include_composition')).toBe('true');
+  });
+
+  it('asks only for active pools: never for a pool without 24h volume or with an unreadable one', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/pools`]: {
+        body: { data: [pool('LIVE', SOL), pool('DEAD', SOL, '0.0'), pool('UNREADABLE', SOL, null)] },
+      },
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW });
+
+    expect(sections.poolComposition).toMatchObject({
+      status: 'ok',
+      data: { eligible: 1, requested: ['LIVE'], complete: true },
+    });
   });
 
   it('skips the lookup when no pool is paired with a trusted quote token', async () => {
@@ -258,9 +284,73 @@ describe('token pools pagination (pool age needs every pool, not just page 1)', 
 
     expect(sections.topPools.status).toBe('ok');
     if (sections.topPools.status !== 'ok') return;
-    expect(sections.topPools.data).toMatchObject({ pagesFetched: 3, complete: true });
+    expect(sections.topPools.data).toMatchObject({ pagesFetched: 3, complete: true, activeComplete: true });
     expect(sections.topPools.data.pools).toHaveLength(45);
     expect(sections.topPools.data.stoppedEarly).toBeUndefined();
+  });
+
+  const poolPageCalls = (fetchMock: ReturnType<typeof routedFetch>) =>
+    fetchMock.mock.calls
+      .map(([url]) => new URL(url))
+      .filter((url) => url.pathname.endsWith(`/tokens/${USDC}/pools`))
+      .map((url) => Number(url.searchParams.get('page')));
+
+  it('stops after the first page that lists an inactive pool: active pools come first', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/pools`]: pagedPools({
+        1: { body: { data: poolPage('A', 20) } },
+        2: { body: { data: [...poolPage('B', 19), pool('DEAD', OTHER, '0.0')] } },
+        3: { body: { data: poolPage('C', 20) } },
+      }),
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW });
+
+    if (sections.topPools.status !== 'ok') throw new Error('expected ok');
+    expect(sections.topPools.data).toMatchObject({
+      pagesFetched: 2,
+      complete: false,
+      activeComplete: true,
+      stoppedEarly: { page: 3, reason: 'active_pools_ended' },
+    });
+    expect(sections.topPools.data.pools).toHaveLength(40);
+    expect(poolPageCalls(fetchMock)).toEqual([1, 2]);
+  });
+
+  it('does not stop on a pool whose 24h volume cannot be read: it is not known to be inactive', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/pools`]: pagedPools({
+        1: { body: { data: [...poolPage('A', 19), pool('UNREADABLE', OTHER, null)] } },
+        2: { body: { data: poolPage('B', 5) } },
+      }),
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW });
+
+    if (sections.topPools.status !== 'ok') throw new Error('expected ok');
+    expect(sections.topPools.data).toMatchObject({ pagesFetched: 2, complete: true, activeComplete: true });
+  });
+
+  it('takes the pro page budget from the risk config while every page is still active', async () => {
+    const endless: Route = (url) => ({ body: { data: poolPage(`P${url.searchParams.get('page')}-`, 20) } });
+    const fetchMock = routedFetch({ ...fullRoutes, [`/tokens/${USDC}/pools`]: endless });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW });
+
+    if (sections.topPools.status !== 'ok') throw new Error('expected ok');
+    const budget = RISK_CONFIG.poolScan.maxPages.pro;
+    expect(sections.topPools.data).toMatchObject({
+      pagesFetched: budget,
+      complete: false,
+      activeComplete: false,
+      stoppedEarly: { page: budget + 1, reason: 'page_limit' },
+    });
+    expect(poolPageCalls(fetchMock)).toHaveLength(budget);
   });
 
   it('stops at the page budget and marks the scan incomplete', async () => {
@@ -280,12 +370,13 @@ describe('token pools pagination (pool age needs every pool, not just page 1)', 
     expect(sections.topPools.data).toMatchObject({
       pagesFetched: 2,
       complete: false,
+      activeComplete: false,
       stoppedEarly: { reason: 'page_limit' },
     });
     expect(sections.topPools.data.pools).toHaveLength(40);
   });
 
-  it('scans at most 3 pages in keyless mode and marks the scan incomplete', async () => {
+  it('scans at most the keyless page budget (3 pages) and marks the scan incomplete', async () => {
     const fetchMock = routedFetch({
       ...fullRoutes,
       [`/tokens/${USDC}/pools`]: pagedPools({
@@ -300,9 +391,11 @@ describe('token pools pagination (pool age needs every pool, not just page 1)', 
     const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW });
 
     if (sections.topPools.status !== 'ok') throw new Error('expected ok');
+    expect(RISK_CONFIG.poolScan.maxPages.keyless).toBe(3);
     expect(sections.topPools.data).toMatchObject({
       pagesFetched: 3,
       complete: false,
+      activeComplete: false,
       stoppedEarly: { reason: 'page_limit' },
     });
   });
@@ -323,6 +416,7 @@ describe('token pools pagination (pool age needs every pool, not just page 1)', 
     expect(sections.topPools.data).toMatchObject({
       pagesFetched: 1,
       complete: false,
+      activeComplete: false,
       stoppedEarly: { page: 2, reason: 'error' },
     });
   });
@@ -360,5 +454,115 @@ describe('coin categories lookup (authority pitfall)', () => {
 
     expect(sections.coinData).toMatchObject({ status: 'unavailable', reason: 'skipped' });
     expect(fetchMock.mock.calls.some(([url]) => url.includes('/coins/'))).toBe(false);
+  });
+});
+
+describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority empty)', () => {
+  /** Obviously fake; a provider URL can carry a key, so it must never reach a snapshot. */
+  const FAKE_RPC_URL = 'https://rpc.example.invalid/?api-key=test-not-a-real-key-0000';
+  const HOLDER = '3sNBr7kMccME5D55xNgsmYpZnzPgP2g12CixAajXypn6';
+
+  /** A mocked RPC answering getAccountInfo (jsonParsed) for an SPL Token mint. */
+  function mockRpc(
+    authorities: { mintAuthority: string | null; freezeAuthority: string | null },
+    status = 200,
+  ) {
+    const rpcFetch = vi.fn<FetchLike>(async () => {
+      const body = {
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          context: { slot: 7 },
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: { program: 'spl-token', parsed: { type: 'mint', info: { decimals: 6, ...authorities } } },
+          },
+        },
+      };
+      return new Response(JSON.stringify(body), { status });
+    });
+    return { rpcFetch, solanaRpc: new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: rpcFetch }) };
+  }
+
+  it('does not call the RPC when CoinGecko states both authorities', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/info`]: tokenInfo({ mint_authority: 'no', freeze_authority: 'no' }),
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const { rpcFetch, solanaRpc } = mockRpc({ mintAuthority: null, freezeAuthority: null });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc });
+
+    expect(rpcFetch).not.toHaveBeenCalled();
+    expect(sections.mintAccount).toMatchObject({
+      status: 'unavailable',
+      reason: 'skipped',
+      detail: 'Not needed: CoinGecko gave both authorities',
+    });
+  });
+
+  it('reads the mint account once when CoinGecko leaves an authority empty', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/info`]: tokenInfo({ mint_authority: null, freeze_authority: 'no' }),
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const { rpcFetch, solanaRpc } = mockRpc({ mintAuthority: null, freezeAuthority: null });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc });
+
+    expect(rpcFetch).toHaveBeenCalledTimes(1);
+    expect(sections.mintAccount).toEqual({
+      status: 'ok',
+      endpointId: 'solana-rpc-mint-account',
+      path: `getAccountInfo/${USDC}`,
+      data: { program: 'spl-token', mintAuthority: null, freezeAuthority: null, slot: 7 },
+    });
+    // Both authorities are closed: the coin categories are not needed.
+    expect(sections.coinData).toMatchObject({ status: 'unavailable', reason: 'skipped' });
+  });
+
+  it('looks up the coin categories when the mint account shows an open authority', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/info`]: tokenInfo({ coingecko_coin_id: 'usd-coin', mint_authority: '', freeze_authority: '' }),
+      '/coins/usd-coin': { body: { id: 'usd-coin', categories: ['Stablecoins'] } },
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const { solanaRpc } = mockRpc({ mintAuthority: HOLDER, freezeAuthority: null });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc });
+
+    expect(sections.mintAccount).toMatchObject({ status: 'ok', data: { mintAuthority: HOLDER } });
+    expect(sections.coinData).toMatchObject({ status: 'ok', data: { categories: ['Stablecoins'] } });
+  });
+
+  it('reports a failed RPC read as unavailable with its reason, never as closed', async () => {
+    const fetchMock = routedFetch(fullRoutes);
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const { solanaRpc } = mockRpc({ mintAuthority: null, freezeAuthority: null }, 429);
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc });
+
+    expect(sections.mintAccount).toMatchObject({ status: 'unavailable', reason: 'rate_limited' });
+  });
+
+  it('never puts the RPC URL (or the key in it) in the snapshot', async () => {
+    const fetchMock = routedFetch(fullRoutes);
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const failing = new SolanaRpcClient({
+      url: FAKE_RPC_URL,
+      fetch: async (url) => {
+        throw new TypeError(`connect failed: ${url}`);
+      },
+    });
+
+    for (const solanaRpc of [mockRpc({ mintAuthority: HOLDER, freezeAuthority: null }).solanaRpc, failing]) {
+      const snapshot = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc });
+      const json = JSON.stringify(snapshot);
+      expect(json).not.toContain('rpc.example.invalid');
+      expect(json).not.toContain('test-not-a-real-key');
+    }
   });
 });

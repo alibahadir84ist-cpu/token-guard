@@ -3,8 +3,10 @@
  * threshold that matched, and notes for the report. Every tuning number comes from RiskConfig.
  */
 import { ENDPOINTS } from '../coingecko/endpoints';
+import { toNumber } from '../coingecko/numbers';
 import {
   TOP_HOLDERS_COUNT,
+  coinGeckoAuthority,
   type RawTokenSnapshot,
   type SectionResult,
 } from '../coingecko/snapshot';
@@ -15,7 +17,7 @@ import {
   MS_PER_SECOND,
   exitPools,
   summarizeTrades,
-  toNumber,
+  trustedPairPools,
   type IssuerControl,
   type PoolFact,
 } from './facts';
@@ -123,13 +125,20 @@ function unknown(reason: UnknownReason, sources: SourceRef[], notes: Note[] = []
   return { level: null, unknownReason: reason, sources, notes };
 }
 
-function poolScanNotes(snapshot: RawTokenSnapshot): Note[] {
+/**
+ * Notes that the pool scan missed pools a rule needs. Rules on exit pools need every active pool
+ * (`active`): the scan may stop where the active pools end. Pool age reads every pool (`all`).
+ */
+function poolScanNotes(snapshot: RawTokenSnapshot, scope: 'active' | 'all'): Note[] {
   const { topPools } = snapshot.sections;
-  if (topPools.status !== 'ok' || topPools.data.complete) return [];
+  if (topPools.status !== 'ok') return [];
+  const complete = scope === 'active' ? topPools.data.activeComplete : topPools.data.complete;
+  if (complete) return [];
   return [
     {
       code: 'POOL_SCAN_INCOMPLETE',
       params: {
+        scope,
         poolsScanned: topPools.data.pools.length,
         pagesFetched: topPools.data.pagesFetched,
         stopReason: topPools.data.stoppedEarly?.reason ?? null,
@@ -180,14 +189,18 @@ function exitLiquidity(ctx: RuleContext): Finding {
     });
   }
   const trustedQuotes = ctx.config.exitLiquidity.trustedQuoteTokens.map((q) => q.symbol).join(', ');
+  const trusted = trustedPairPools(ctx.pools);
+  // Pools a holder could sell into: trusted pair, not known to be inactive.
   const paired = exitPools(ctx.pools);
   const counted = paired.filter((pool) => pool.exit === 'counted');
-  const missing = paired.filter((pool) => pool.exit === 'composition_missing');
+  const withoutComposition = paired.filter((pool) => pool.exit === 'composition_missing');
+  const withoutVolume = paired.filter((pool) => pool.exit === 'volume_unknown');
+  const inactive = trusted.filter((pool) => pool.exit === 'inactive');
   const notCounted = ctx.pools.filter((pool) => pool.exit === 'untrusted_pair' || pool.exit === 'unknown_side');
 
   const notes: Note[] = [
     { code: 'EXIT_LIQUIDITY_DEFINITION', params: { trustedQuotes } },
-    ...poolScanNotes(ctx.snapshot),
+    ...poolScanNotes(ctx.snapshot, 'active'),
   ];
   if (notCounted.length > 0) {
     notes.push({
@@ -195,36 +208,56 @@ function exitLiquidity(ctx: RuleContext): Finding {
       params: { count: notCounted.length, largest: poolList(notCounted) },
     });
   }
-  if (missing.length > 0) {
+  if (inactive.length > 0) {
+    notes.push({
+      code: 'INACTIVE_POOLS_NOT_COUNTED',
+      params: { count: inactive.length, largest: poolList(inactive) },
+    });
+  }
+  if (withoutComposition.length > 0 || withoutVolume.length > 0) {
     notes.push({
       code: 'EXIT_LIQUIDITY_PARTIAL',
       params: {
-        poolsWithoutComposition: missing.length,
-        reason: poolComposition.status === 'unavailable' ? poolComposition.reason : 'not_returned',
+        poolsWithoutComposition: withoutComposition.length,
+        poolsWithoutVolume: withoutVolume.length,
+        reason:
+          withoutComposition.length === 0
+            ? 'volume_unreadable'
+            : poolComposition.status === 'unavailable'
+              ? poolComposition.reason
+              : 'not_returned',
       },
     });
   }
   const measured = {
     poolsScanned: ctx.pools.length,
-    trustedPairPools: paired.length,
+    trustedPairPools: trusted.length,
+    inactivePairPools: inactive.length,
     poolsCounted: counted.length,
-    poolsWithoutComposition: missing.length,
+    poolsWithoutComposition: withoutComposition.length,
+    poolsWithoutVolume: withoutVolume.length,
     poolsNotCounted: notCounted.length,
   };
-  // Trusted-pair pools exist but none has a known composition: unknown, never a guess.
+  // Pools a holder could sell into exist but none could be counted: unknown, never a guess.
   if (paired.length > 0 && counted.length === 0) {
+    const reason = withoutComposition.length > 0 ? reasonOf(poolComposition) : 'missing_field';
     return finding('exitLiquidity', settings, {
-      ...unknown(reasonOf(poolComposition), sources, notes),
+      ...unknown(reason, sources, notes),
       measured,
       floor: unknownFloor,
     });
   }
-  // No pool against a trusted quote token at all is a measurement: there is no exit to count.
+  // No active pool against a trusted quote token is a measurement: there is no exit to count.
   const total = exitLiquidityUsd(counted);
   const { level, threshold, step } = levelFrom(total, settings.table);
   let floor = valueFloor(total, settings.exitFloors);
-  // Nothing was pulled when there never was a trusted pair: same floor, accurate reason.
-  if (floor?.triggered && paired.length === 0) floor = { ...floor, reason: settings.noTrustedPairReason };
+  // Nothing was pulled when there never was a trusted pair, or when no trusted pair was traded in the
+  // last 24 hours: same floor, accurate reason.
+  if (floor?.triggered && trusted.length === 0) {
+    floor = { ...floor, reason: settings.noTrustedPairReason };
+  } else if (floor?.triggered && paired.length === 0) {
+    floor = { ...floor, reason: settings.noActivePairReason };
+  }
   return finding('exitLiquidity', settings, {
     level,
     threshold,
@@ -275,7 +308,7 @@ function poolAge(ctx: RuleContext): Finding {
   }
   if (!oldest?.createdAt) {
     return finding('poolAge', settings, {
-      ...unknown('missing_field', sources, poolScanNotes(ctx.snapshot)),
+      ...unknown('missing_field', sources, poolScanNotes(ctx.snapshot, 'all')),
       floor: unknownFloor,
     });
   }
@@ -296,7 +329,7 @@ function poolAge(ctx: RuleContext): Finding {
     },
     sources,
     notes: [
-      ...poolScanNotes(ctx.snapshot),
+      ...poolScanNotes(ctx.snapshot, 'all'),
       {
         code: 'AGE_IS_LOWER_BOUND',
         params: { poolsScanned: ctx.pools.length, scanComplete: topPools.data.complete },
@@ -305,40 +338,60 @@ function poolAge(ctx: RuleContext): Finding {
   });
 }
 
+/**
+ * Mint or freeze authority. CoinGecko's "yes"/"no" comes first; when CoinGecko leaves the field
+ * empty, the mint account read from Solana RPC fills it (a null authority there means removed).
+ * With neither, the authority stays unknown: never closed.
+ */
 function authority(
   ruleId: 'mintAuthority' | 'freezeAuthority',
   field: 'mint_authority' | 'freeze_authority',
   ctx: RuleContext,
 ): Finding {
   const settings = ctx.config.rules[ruleId];
-  const { tokenInfo, coinData } = ctx.snapshot.sections;
-  const sources = [source(tokenInfo, [field])];
-  if (tokenInfo.status !== 'ok') {
-    return finding(ruleId, settings, unknown(tokenInfo.reason, sources));
-  }
-  const value = tokenInfo.data.data.attributes[field];
-  if (value === 'no') {
-    return finding(ruleId, settings, { level: 0, measured: { [field]: value }, sources });
-  }
-  if (value !== 'yes') {
-    return finding(ruleId, settings, {
-      ...unknown('missing_field', sources),
-      measured: { [field]: value ?? null },
-    });
+  const { tokenInfo, coinData, mintAccount } = ctx.snapshot.sections;
+  const accountField = field === 'mint_authority' ? 'mintAuthority' : 'freezeAuthority';
+  const stated = tokenInfo.status === 'ok' ? tokenInfo.data.data.attributes[field] : undefined;
+  const answer = coinGeckoAuthority(stated);
+
+  let open: boolean;
+  let measured: Record<string, NoteScalar>;
+  let valueSources: SourceRef[];
+  let notes: Note[] = [];
+  if (answer !== null) {
+    open = answer === 'yes';
+    measured = { [field]: answer };
+    valueSources = [source(tokenInfo, [field])];
+  } else if (mintAccount.status === 'ok') {
+    const holder = mintAccount.data[accountField];
+    open = holder !== null;
+    measured = { [field]: stated ?? null, [accountField]: holder, tokenProgram: mintAccount.data.program };
+    valueSources = [source(mintAccount, [accountField])];
+    notes = [{ code: 'AUTHORITY_FROM_RPC', params: { program: mintAccount.data.program } }];
+  } else {
+    // Neither source has it. The mint account is named as a source only when it was really asked.
+    const asked = mintAccount.reason !== 'skipped';
+    const reason: UnknownReason =
+      tokenInfo.status !== 'ok' ? tokenInfo.reason : asked ? mintAccount.reason : 'missing_field';
+    const sources = [source(tokenInfo, [field]), ...(asked ? [source(mintAccount, [accountField])] : [])];
+    return finding(ruleId, settings, { ...unknown(reason, sources), measured: { [field]: stated ?? null } });
   }
 
-  const issuerSources = [
-    source(tokenInfo, [field, 'coingecko_coin_id', 'gt_verified']),
-    source(coinData, ['categories']),
-  ];
+  if (!open) return finding(ruleId, settings, { level: 0, measured, sources: valueSources, notes });
+
+  const issuerSources =
+    answer !== null
+      ? [source(tokenInfo, [field, 'coingecko_coin_id', 'gt_verified']), source(coinData, ['categories'])]
+      : [...valueSources, source(tokenInfo, ['coingecko_coin_id', 'gt_verified']), source(coinData, ['categories'])];
   const { issuer } = ctx;
   if (issuer.status === 'controlled') {
     return finding(ruleId, settings, {
       level: ctx.config.issuerControl.issuerControlledLevel,
       info: true,
-      measured: { [field]: value, issuerCategory: issuer.matchedCategory },
+      measured: { ...measured, issuerCategory: issuer.matchedCategory },
       sources: issuerSources,
       notes: [
+        ...notes,
         {
           code: 'ISSUER_CONTROLLED',
           params: { authority: field, category: issuer.matchedCategory, gtVerified: issuer.gtVerified },
@@ -351,14 +404,14 @@ function authority(
   return finding(ruleId, settings, {
     level: settings.openLevel,
     measured: {
-      [field]: value,
+      ...measured,
       issuerCheck: issuer.status === 'unknown' ? `unknown:${issuer.reason}` : issuer.reason,
     },
     sources: issuerSources,
     notes:
       issuer.status === 'unknown'
-        ? [{ code: 'ISSUER_STATUS_UNKNOWN', params: { reason: issuer.reason } }]
-        : [],
+        ? [...notes, { code: 'ISSUER_STATUS_UNKNOWN', params: { reason: issuer.reason } }]
+        : notes,
   });
 }
 
@@ -492,14 +545,15 @@ function sellPressurePools(ctx: RuleContext): Finding {
   if (topPools.status !== 'ok' || ctx.pools === null) {
     return finding('sellPressurePools', settings, unknown(reasonOf(topPools), sources));
   }
-  // Only pools against a trusted quote token: wash-traded pairs carry fake transactions.
+  // Only pools against a trusted quote token: wash-traded pairs carry fake transactions. Inactive
+  // pools have no 24h transactions, so leaving them out changes no count.
   const pools = exitPools(ctx.pools).filter(
     (pool) => pool.tokenBuysH24 !== null && pool.tokenSellsH24 !== null,
   );
   const buys = pools.reduce((sum, pool) => sum + (pool.tokenBuysH24 ?? 0), 0);
   const sells = pools.reduce((sum, pool) => sum + (pool.tokenSellsH24 ?? 0), 0);
   const notes: Note[] = [
-    ...poolScanNotes(ctx.snapshot),
+    ...poolScanNotes(ctx.snapshot, 'active'),
     {
       code: 'POOL_COUNTS_WINDOW',
       params: {
@@ -611,8 +665,9 @@ function communityReports(ctx: RuleContext): Finding {
     return finding('communityReports', settings, unknown(reasonOf(topPools), sources));
   }
   // Reports are about a pool; only pools where the queried token is the base token speak for it.
+  // Inactive trusted pairs still count here: a report on a dead pool is still a warning.
   let worst: PoolFact | null = null;
-  for (const pool of exitPools(ctx.pools)) {
+  for (const pool of trustedPairPools(ctx.pools)) {
     if (pool.tokenSide !== 'base' || pool.communitySusReports === null) continue;
     if (!worst || pool.communitySusReports > (worst.communitySusReports ?? 0)) worst = pool;
   }

@@ -13,6 +13,7 @@ import {
   RISK_CONFIG,
   assessToken,
   createClientFromEnv,
+  createSolanaRpcFromEnv,
   fetchRawTokenSnapshot,
   loadRootEnv,
   type Finding,
@@ -44,10 +45,16 @@ async function main(): Promise<void> {
     );
   }
 
+  const solanaRpc = createSolanaRpcFromEnv();
+  if (!solanaRpc) {
+    console.warn('Note: SOLANA_RPC_URL is not set; an authority that CoinGecko leaves empty stays unknown.');
+  }
+
   const results: RiskAssessment[] = [];
   for (const address of addresses) {
     const snapshot = await fetchRawTokenSnapshot(client, address, {
       ...(maxPoolPages ? { maxPoolPages } : {}),
+      solanaRpc,
     });
     results.push(assessToken(snapshot));
   }
@@ -148,7 +155,7 @@ function printTable(results: RiskAssessment[]): void {
     a.floorsApplied.map((f) => `${f.reason}>=${f.minScore}`).join(',') || '-',
   ]);
   const header = [
-    'token', 'score', 'band', 'conf', 'range', 'çıkış_lik_usd', 'ref_pool',
+    'token', 'score', 'band', 'conf', 'range', 'exit_liq_usd', 'ref_pool',
     'age_days', 'top10_%', 'sell_usd', 'sell_tx', 'floors',
   ];
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)));
@@ -159,7 +166,7 @@ function printTable(results: RiskAssessment[]): void {
   }
   const trustedQuotes = RISK_CONFIG.exitLiquidity.trustedQuoteTokens.map((q) => q.symbol).join(', ');
   console.log('');
-  console.log(`çıkış_lik_usd: ${EXIT_LIQUIDITY_TEXT.tr.explain(trustedQuotes)}`);
+  console.log(`exit_liq_usd: ${EXIT_LIQUIDITY_TEXT.en.explain(trustedQuotes)}`);
 }
 
 function round(value: number): string {

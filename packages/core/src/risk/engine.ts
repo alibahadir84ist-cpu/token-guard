@@ -27,6 +27,7 @@ export function assessToken(snapshot: RawTokenSnapshot, options: AssessOptions =
           now,
           perspective: ENDPOINTS.topPools.poolFiguresPerspective,
           trustedQuoteMints: config.exitLiquidity.trustedQuoteTokens.map((quote) => quote.mint),
+          inactiveMaxVolumeUsd: config.poolScan.inactiveMaxVolumeUsd,
           composition:
             sections.poolComposition.status === 'ok' ? sections.poolComposition.data.pools : null,
         })

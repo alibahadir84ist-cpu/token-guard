@@ -39,7 +39,7 @@ export interface ReportFormatter {
   /** An ISO time as "2026-12-05 08:48 UTC". */
   dateTime(iso: string): string;
   list(items: readonly string[]): string;
-  /** A configured threshold step: "$50.000 altı" / "below $50,000". */
+  /** A configured threshold step in the reader's language, e.g. "below $50,000". */
   threshold(step: ThresholdStep): string;
 }
 

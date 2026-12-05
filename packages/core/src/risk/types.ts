@@ -20,12 +20,17 @@ export type UnknownReason =
 export type NoteCode =
   | 'ISSUER_CONTROLLED'
   | 'ISSUER_STATUS_UNKNOWN'
+  /** CoinGecko left the authority empty; the value comes from the mint account (Solana RPC). */
+  | 'AUTHORITY_FROM_RPC'
   /** What exit liquidity means; params.trustedQuotes lists the counted counterpart symbols. */
   | 'EXIT_LIQUIDITY_DEFINITION'
   /** Pools left out of exit liquidity because their counterpart is not a trusted quote token. */
   | 'POOLS_NOT_COUNTED'
-  /** Some trusted-pair pools had no composition: exit liquidity is a lower bound. */
+  /** Trusted-pair pools left out of exit liquidity because they were not traded in the last 24 hours. */
+  | 'INACTIVE_POOLS_NOT_COUNTED'
+  /** Some trusted-pair pools had no composition or no readable volume: exit liquidity is a lower bound. */
   | 'EXIT_LIQUIDITY_PARTIAL'
+  /** The scan stopped before every pool the rule needs was fetched (`scope`: active pools or all pools). */
   | 'POOL_SCAN_INCOMPLETE'
   | 'AGE_IS_LOWER_BOUND'
   | 'TRADES_WINDOW'
@@ -94,7 +99,7 @@ export interface RiskAssessment {
   mode: ClientMode;
   /**
    * Limited mode = keyless fallback. Must be shown prominently in the UI and the report
-   * ("sınırlı mod" / "limited mode"), never applied silently.
+   * (worded "limited mode" in English), never applied silently.
    */
   limitedMode: { active: boolean };
   /** Every section that could not be fetched, with the reason. */

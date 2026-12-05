@@ -1,7 +1,8 @@
 /**
  * User-facing wording for reports (TR first, EN second). Only words live here: every number in a
  * report comes from the engine's findings and is formatted by report/format.ts before it is put
- * into these templates. Turkish templates never attach a suffix to a number ("Label: value").
+ * into these templates. Turkish templates never attach a suffix to a number ("Label: value") and
+ * speak to the reader as "sen".
  */
 import type { FloorReason, RiskBand } from '../risk/config';
 import type { RuleId, UnknownReason } from '../risk/types';
@@ -10,31 +11,37 @@ export type ReportLanguage = 'tr' | 'en';
 
 export const REPORT_LANGUAGES: readonly ReportLanguage[] = ['tr', 'en'];
 
-/** "Exit liquidity", with the one-sentence explanation shown next to its value. */
+/**
+ * "Exit liquidity": `short` is the one-sentence meaning shown in the summary, `explain` the full
+ * definition shown in the details.
+ */
 export const EXIT_LIQUIDITY_TEXT: Readonly<
-  Record<ReportLanguage, { label: string; explain: (trustedQuotes: string) => string }>
+  Record<ReportLanguage, { label: string; short: string; explain: (trustedQuotes: string) => string }>
 > = {
   tr: {
     label: 'Çıkış likiditesi',
+    short: "token'ı satarsan havuzlardan çekebileceğin en fazla para",
     explain: (trustedQuotes) =>
-      `Çıkış likiditesi, havuzlarda bu token'ın karşısında duran güvenilir token'ların (${trustedQuotes}) ` +
-      `toplam dolar değeridir; token'ı satarak havuzlardan en fazla bu kadarını alabilirsiniz ve ` +
-      `token'ın kendi tarafındaki rezerv buna sayılmaz.`,
+      `Çıkış likiditesi, son 24 saatte işlem görmüş havuzlarda bu token'ın karşısında duran güvenilir ` +
+      `token'ların (${trustedQuotes}) toplam dolar değeridir; token'ı satarak havuzlardan en fazla bu ` +
+      `kadarını alabilirsin ve token'ın kendi tarafındaki rezerv buna sayılmaz.`,
   },
   en: {
     label: 'Exit liquidity',
+    short: 'the most money you could take out of the pools by selling the token',
     explain: (trustedQuotes) =>
       `Exit liquidity is the total dollar value of trusted tokens (${trustedQuotes}) sitting opposite ` +
-      `this token in its pools: the most you could take out of the pools by selling it, without ` +
-      `counting the token's own side of the reserves.`,
+      `this token in its pools traded in the last 24 hours: the most you could take out of the pools by ` +
+      `selling it, without counting the token's own side of the reserves.`,
   },
 };
 
-/** Reasons a score floor was applied. */
+/** Reasons a score floor was applied. They appear in the summary's verdict, so no technical terms. */
 export const FLOOR_REASON_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<FloorReason, string>>>> = {
   tr: {
     LIQUIDITY_PULLED: 'likidite çekilmiş',
     NO_TRUSTED_EXIT: 'güvenilir çıkış yok',
+    NO_ACTIVE_EXIT: 'güvenilir havuzlarında 24 saattir işlem yok',
     LOW_EXIT_LIQUIDITY: 'çıkış likiditesi çok düşük',
     OPEN_MINT_AUTHORITY: 'yeni token basma yetkisi açık',
     OPEN_FREEZE_AUTHORITY: 'dondurma yetkisi açık',
@@ -43,9 +50,10 @@ export const FLOOR_REASON_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<
   en: {
     LIQUIDITY_PULLED: 'liquidity pulled',
     NO_TRUSTED_EXIT: 'no trusted exit',
+    NO_ACTIVE_EXIT: 'no trades in its trusted pools for 24 hours',
     LOW_EXIT_LIQUIDITY: 'very low exit liquidity',
-    OPEN_MINT_AUTHORITY: 'mint authority is open',
-    OPEN_FREEZE_AUTHORITY: 'freeze authority is open',
+    OPEN_MINT_AUTHORITY: 'new tokens can still be created',
+    OPEN_FREEZE_AUTHORITY: 'tokens can still be frozen',
     VERY_NEW_TOKEN: 'very new token',
   },
 };
@@ -63,7 +71,7 @@ export const UNKNOWN_REASON_TEXT: Readonly<
   tr: {
     requires_api_key: 'API anahtarı gerekiyor',
     plan_restricted: 'API planı bu veriyi kapsamıyor',
-    not_found: "CoinGecko'da bulunamadı",
+    not_found: 'kaynakta bulunamadı',
     rate_limited: 'istek sınırına takıldı',
     skipped: 'sorgulanmadı',
     error: 'veri alınamadı',
@@ -74,7 +82,7 @@ export const UNKNOWN_REASON_TEXT: Readonly<
   en: {
     requires_api_key: 'needs an API key',
     plan_restricted: 'not included in the API plan',
-    not_found: 'not found on CoinGecko',
+    not_found: 'not found at the source',
     rate_limited: 'rate limited',
     skipped: 'not queried',
     error: 'could not be fetched',
@@ -94,6 +102,7 @@ export const SOURCE_NAME_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<s
     'top-holders': 'en büyük cüzdanlar',
     'token-trades': 'son işlemler',
     'coin-data': 'coin verisi',
+    'solana-rpc-mint-account': 'mint hesabı',
   },
   en: {
     'token-info': 'token info',
@@ -103,7 +112,16 @@ export const SOURCE_NAME_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<s
     'top-holders': 'top holders',
     'token-trades': 'recent trades',
     'coin-data': 'coin data',
+    'solana-rpc-mint-account': 'mint account',
   },
+};
+
+/**
+ * How a source is named in the details trace. CoinGecko endpoints keep their id; sources that are
+ * not CoinGecko say where they come from.
+ */
+export const SOURCE_TRACE_LABEL: Readonly<Record<string, string>> = {
+  'solana-rpc-mint-account': 'Solana RPC (mint account)',
 };
 
 /** GeckoTerminal score detail names (`gt_score_details` keys). Unlisted keys are shown as they come. */
@@ -112,6 +130,7 @@ export const GT_SUBSCORE_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<s
   en: { pool: 'pool', transaction: 'transactions', creation: 'creation', info: 'info', holders: 'holders' },
 };
 
+/** Detail wording: each finding with its figure, for the full report. */
 export interface RuleWording {
   exitLiquidity: {
     value: (amount: string, atLeast: boolean) => string;
@@ -119,10 +138,14 @@ export interface RuleWording {
     lowerBoundScan: (pools: string) => string;
     lowerBoundPartial: (pools: string) => string;
     noTrustedPair: (trustedQuotes: string) => string;
+    /** Trusted-pair pools exist, but none was traded in the last 24 hours. */
+    noActivePair: (trustedQuotes: string) => string;
   };
   poolAge: { value: (age: string) => string; oldestPool: (name: string, opened: string) => string };
   mintAuthority: { value: (open: boolean) => string; explainOpen: string };
   freezeAuthority: { value: (open: boolean) => string; explainOpen: string };
+  /** CoinGecko left the authority empty and the mint account filled it. */
+  authorityFromRpc: string;
   issuerControlled: (category: string) => string;
   issuerUnknown: string;
   holderConcentration: { value: (share: string) => string; caveat: string; fromTopHolders: string };
@@ -144,6 +167,24 @@ export interface RuleWording {
   gtScoreDetails: { value: (lowOnes: string | null, below: string) => string };
 }
 
+/** Summary wording: one plain sentence per risk, with its figure and without technical terms. */
+export interface SummaryRuleWording {
+  exitLiquidity: (amount: string, atLeast: boolean, meaning: string) => string;
+  noTrustedExit: string;
+  noActiveExit: string;
+  poolAge: (age: string) => string;
+  mintAuthorityOpen: string;
+  freezeAuthorityOpen: string;
+  holderConcentration: (share: string) => string;
+  sellPressurePools: (share: string) => string;
+  sellPressureTrades: (share: string, window: string) => string;
+  volumeToLiquidity: (volume: string, direction: 'high' | 'low') => string;
+  priceChange24h: (change: string) => string;
+  gtScore: (score: string) => string;
+  communityReports: (count: string) => string;
+  gtScoreDetails: (lowOnes: string) => string;
+}
+
 export interface ReportWording {
   title: (token: string) => string;
   addressLabel: string;
@@ -158,14 +199,30 @@ export interface ReportWording {
     reasons: string | null;
   }) => string;
   verdictUnknown: (token: string) => string;
+  summary: {
+    /** Limited mode in one plain sentence; the details name the missing sources. */
+    limitedMode: string;
+    /** Shown when confidence is below the configured minimum. */
+    dataGap: (topics: string | null, mayBeHigher: boolean) => string;
+    /** Every risk found was technical and changes nothing: the details list them. */
+    onlyMinorRisks: string;
+    adviceHeading: string;
+    /** Safety guidance by band, never investment advice and never "safe". */
+    advice: Readonly<Record<RiskBand | 'unknown', string>>;
+  };
+  /** Plain names of what a rule looks at, for the summary's missing-data line. */
+  topic: Readonly<Record<RuleId, string>>;
   scoreLine: (parts: { score: string; band: string; confidence: string; range: string | null }) => string;
   scoreUnknownLine: (confidence: string) => string;
-  scoreLegend: string;
-  limitedMode: (missing: string | null) => string;
+  /** Always explains confidence; explains the range too when the score line shows one. */
+  scoreLegend: (hasRange: boolean) => string;
+  limitedModeDetails: (missing: string | null) => string;
   headings: {
+    details: string;
     unknowns: string;
     mainRisks: string;
     pointsToNote: string;
+    risksFound: string;
     sellPressure: string;
     info: string;
     otherChecks: string;
@@ -188,6 +245,7 @@ export interface ReportWording {
   };
   ruleName: Readonly<Record<RuleId, string>>;
   rules: RuleWording;
+  summaryRules: SummaryRuleWording;
 }
 
 const plural = (count: number, one: string, other: string) => (count === 1 ? one : other);
@@ -200,24 +258,60 @@ const TR: ReportWording = {
     `${token} ${band} olarak değerlendirildi (skor ${score}/100` +
     `${upTo ? `, eksik veriyle üst sınır ${upTo}` : ''})${reasons ? `: ${reasons}` : ''}.`,
   verdictUnknown: (token) => `${token} için risk bilinmiyor: skor hesaplanacak veri alınamadı.`,
+  summary: {
+    limitedMode: 'Sınırlı mod: CoinGecko API anahtarı olmadan çalışıldı, bazı veriler alınamadı.',
+    dataGap: (topics, mayBeHigher) =>
+      `Bazı veriler eksik${topics ? ` (${topics})` : ''}` +
+      `${mayBeHigher ? '; gerçek risk daha yüksek olabilir' : ''}.`,
+    onlyMinorRisks: 'Öne çıkan bir risk bulunmadı; küçük teknik bulgular ayrıntılarda.',
+    adviceHeading: 'Ne yapmalısın?',
+    advice: {
+      critical: "Çok yüksek risk: bu token'ı almadan önce iki kez düşün.",
+      high: 'Yüksek risk: almadan önce yukarıdaki riskleri tek tek gözden geçir.',
+      moderate: 'Orta risk: almadan önce yukarıdaki noktalara bak ve kendi araştırmanı yap.',
+      low: "Düşük risk: yine de her token'da olduğu gibi kendi araştırmanı yap.",
+      unknown: 'Risk bilinmiyor: veri alınamadığı için bir şey söylenemiyor; daha sonra yeniden dene.',
+    },
+  },
+  topic: {
+    exitLiquidity: 'çıkış likiditesi',
+    poolAge: 'token yaşı',
+    mintAuthority: 'yeni token basma yetkisi',
+    freezeAuthority: 'dondurma yetkisi',
+    holderConcentration: 'en büyük cüzdanlar',
+    sellPressureTrades: 'son işlemler',
+    sellPressurePools: 'son 24 saatin alım satımları',
+    volumeToLiquidity: 'işlem hacmi',
+    priceChange24h: 'fiyat değişimi',
+    gtScore: 'GeckoTerminal güven skoru',
+    communityReports: 'kullanıcı bildirimleri',
+    gtScoreDetails: 'GeckoTerminal alt puanları',
+  },
   scoreLine: ({ score, band, confidence, range }) =>
     `Skor: ${score}/100 · Bant: ${band} · Güven: ${confidence}${range ? ` · Aralık: ${range}` : ''}`,
   scoreUnknownLine: (confidence) => `Skor: bilinmiyor · Güven: ${confidence}`,
-  scoreLegend:
-    'Güven, verisi olan kuralların toplam ağırlıktaki payıdır. Aralık, bilinmeyen kurallar hiç risk ' +
-    'yok ve en yüksek risk sayıldığında skorun alabileceği en düşük ve en yüksek değerdir.',
-  limitedMode: (missing) =>
-    'Sınırlı mod: CoinGecko API anahtarı olmadan çalışıldı, bu yüzden bazı veriler alınamadı' +
-    `${missing ? ` (${missing})` : ''}. Güven daha düşük, skor aralığı daha geniş.`,
+  scoreLegend: (hasRange) =>
+    "Güven, verisi olan kuralların toplam ağırlıktaki payıdır: kontrolün ne kadarının yapılabildiğini " +
+    "gösterir, token'ın ne kadar güvenilir olduğunu değil." +
+    (hasRange
+      ? ' Aralık, bilinmeyen kurallar hiç risk yok ve en yüksek risk sayıldığında skorun alabileceği en ' +
+        'düşük ve en yüksek değerdir.'
+      : ''),
+  limitedModeDetails: (missing) =>
+    missing
+      ? `Sınırlı modda alınamayan veriler: ${missing}. Güven daha düşük, skor aralığı daha geniş.`
+      : 'Sınırlı mod: güven daha düşük, skor aralığı daha geniş.',
   headings: {
+    details: 'Ayrıntılar',
     unknowns: 'Bilinmeyenler',
     mainRisks: 'En önemli riskler',
     pointsToNote: 'Dikkat edilecek noktalar',
+    risksFound: 'Bulunan riskler',
     sellPressure: 'Satış baskısı',
     info: 'Bilgi',
     otherChecks: 'Diğer kontroller',
   },
-  noRisk: 'Verisi olan kurallarda risk bulunmadı.',
+  noRisk: 'Verisi olan kontrollerde risk bulunmadı.',
   unknownWord: 'bilinmiyor',
   unknownItem: (name, reason) => `${name}: bilinmiyor (${reason})`,
   trace: ({ sources, rule, threshold }) =>
@@ -252,12 +346,16 @@ const TR: ReportWording = {
       value: (amount, atLeast) => `Çıkış likiditesi: ${atLeast ? 'en az ' : ''}${amount}`,
       referencePool: (name) => `En büyük çıkış havuzu: ${name}.`,
       lowerBoundScan: (pools) =>
-        `Taranan havuz sayısı: ${pools}; liste daha uzun olduğu için değer bir alt sınırdır.`,
+        `Taranan havuz sayısı: ${pools}; işlem gören havuzların listesi daha uzun olduğu için değer bir ` +
+        `alt sınırdır.`,
       lowerBoundPartial: (pools) =>
         `Verisi gelmeyen havuz sayısı: ${pools}; bu yüzden değer bir alt sınırdır.`,
       noTrustedPair: (trustedQuotes) =>
         `Hiçbir havuz güvenilir bir token'la (${trustedQuotes}) eşleşmemiş; token'ı bunlardan birine ` +
         `satma yolu görünmüyor.`,
+      noActivePair: (trustedQuotes) =>
+        `Güvenilir token'larla (${trustedQuotes}) eşleşen havuzlar var ama hiçbirinde son 24 saatte işlem ` +
+        `olmamış; işlem görmeyen havuzların rezervi bayat ya da tek taraflı olabileceği için sayılmaz.`,
     },
     poolAge: {
       value: (age) => `Token yaşı: en az ${age}`,
@@ -266,13 +364,15 @@ const TR: ReportWording = {
     mintAuthority: {
       value: (open) => `Yeni token basma yetkisi (mint authority): ${open ? 'açık' : 'kapalı'}`,
       explainOpen:
-        "Yetkiyi elinde tutan, istediği zaman yeni token basıp elinizdeki token'ların değerini düşürebilir.",
+        "Yetkiyi elinde tutan, istediği zaman yeni token basıp elindeki token'ların değerini düşürebilir.",
     },
     freezeAuthority: {
       value: (open) => `Dondurma yetkisi (freeze authority): ${open ? 'açık' : 'kapalı'}`,
       explainOpen:
-        "Yetkiyi elinde tutan, cüzdanınızdaki token'ları dondurabilir; dondurulan token satılamaz.",
+        "Yetkiyi elinde tutan, cüzdanındaki token'ları dondurabilir; dondurulan token satılamaz.",
     },
+    authorityFromRpc:
+      "CoinGecko bu bilgiyi boş verdi; değer token'ın mint hesabından (Solana RPC) okundu.",
     issuerControlled: (category) =>
       `Token, bir ihraççının yönettiği bir varlık (CoinGecko kategorisi: ${category}, GeckoTerminal ` +
       `doğrulamalı); bu tür token'larda bu yetki olağandır, bu yüzden risk sayılmadı.`,
@@ -315,6 +415,27 @@ const TR: ReportWording = {
       value: (lowOnes, below) => `${below} altındaki GeckoTerminal alt puanları: ${lowOnes ?? 'yok'}`,
     },
   },
+  summaryRules: {
+    exitLiquidity: (amount, atLeast, meaning) =>
+      `Çıkış likiditesi: ${atLeast ? 'en az ' : ''}${amount} (${meaning})`,
+    noTrustedExit: "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin bir havuz bulunamadı",
+    noActiveExit:
+      "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin havuzlarda son 24 saatte hiç işlem olmamış",
+    poolAge: (age) => `Token yaşı: en az ${age}`,
+    mintAuthorityOpen: 'Yeni token basma yetkisi açık: bu yetkiyi tutan kişi istediği zaman yeni token basabilir',
+    freezeAuthorityOpen: "Dondurma yetkisi açık: bu yetkiyi tutan kişi cüzdanındaki token'ları dondurabilir",
+    holderConcentration: (share) => `En büyük 10 cüzdanın payı: ${share}`,
+    sellPressurePools: (share) => `Son 24 saatteki işlemlerde satışların payı: ${share}`,
+    sellPressureTrades: (share, window) => `Son işlemlerde satışların payı: ${share} (son ${window})`,
+    volumeToLiquidity: (volume, direction) =>
+      direction === 'high'
+        ? `24 saatlik işlem hacmi: ${volume}; havuzdaki paraya göre olağan dışı yüksek, sahte işlem olabilir`
+        : `24 saatlik işlem hacmi: ${volume}; havuzdaki paraya göre çok düşük, alıcı bulmak zor olabilir`,
+    priceChange24h: (change) => `Son 24 saatteki fiyat değişimi: ${change}`,
+    gtScore: (score) => `GeckoTerminal güven skoru: ${score}/100`,
+    communityReports: (count) => `Kullanıcıların şüpheli bildirimi: ${count}`,
+    gtScoreDetails: (lowOnes) => `GeckoTerminal'in düşük alt puanları: ${lowOnes}`,
+  },
 };
 
 const EN: ReportWording = {
@@ -326,24 +447,58 @@ const EN: ReportWording = {
     `${upTo ? `, up to ${upTo} with the missing data` : ''})${reasons ? `: ${reasons}` : ''}.`,
   verdictUnknown: (token) =>
     `${token} could not be rated: the risk is unknown because no data could be fetched.`,
+  summary: {
+    limitedMode: 'Limited mode: this ran without a CoinGecko API key, so some data could not be fetched.',
+    dataGap: (topics, mayBeHigher) =>
+      `Some data is missing${topics ? ` (${topics})` : ''}${mayBeHigher ? '; the real risk may be higher' : ''}.`,
+    onlyMinorRisks: 'No major risk was found; minor technical findings are in the details.',
+    adviceHeading: 'What should you do?',
+    advice: {
+      critical: 'Very high risk: think twice before buying this token.',
+      high: 'High risk: go through each risk above before you buy.',
+      moderate: 'Moderate risk: look at the points above and do your own research before you buy.',
+      low: 'Low risk: still do your own research, as with any token.',
+      unknown: 'Risk unknown: no data could be fetched, so nothing can be said yet; try again later.',
+    },
+  },
+  topic: {
+    exitLiquidity: 'exit liquidity',
+    poolAge: 'token age',
+    mintAuthority: 'minting right',
+    freezeAuthority: 'freezing right',
+    holderConcentration: 'largest wallets',
+    sellPressureTrades: 'recent trades',
+    sellPressurePools: 'buys and sells of the last 24 hours',
+    volumeToLiquidity: 'trading volume',
+    priceChange24h: 'price change',
+    gtScore: 'GeckoTerminal trust score',
+    communityReports: 'user reports',
+    gtScoreDetails: 'GeckoTerminal sub-scores',
+  },
   scoreLine: ({ score, band, confidence, range }) =>
     `Score: ${score}/100 · Band: ${band} · Confidence: ${confidence}${range ? ` · Range: ${range}` : ''}`,
   scoreUnknownLine: (confidence) => `Score: unknown · Confidence: ${confidence}`,
-  scoreLegend:
-    'Confidence is the share of the total rule weight that had data. The range is the lowest and ' +
-    'highest score if every unknown rule were no risk or maximum risk.',
-  limitedMode: (missing) =>
-    'Limited mode: this ran without a CoinGecko API key, so some data could not be fetched' +
-    `${missing ? ` (${missing})` : ''}. Confidence is lower and the score range is wider.`,
+  scoreLegend: (hasRange) =>
+    'Confidence is the share of the total rule weight that had data: how much of the check could be ' +
+    'run, not how trustworthy the token is.' +
+    (hasRange
+      ? ' The range is the lowest and highest score if every unknown rule were no risk or maximum risk.'
+      : ''),
+  limitedModeDetails: (missing) =>
+    missing
+      ? `Not available in limited mode: ${missing}. Confidence is lower and the score range is wider.`
+      : 'Limited mode: confidence is lower and the score range is wider.',
   headings: {
+    details: 'Details',
     unknowns: 'Unknowns',
     mainRisks: 'Main risks',
     pointsToNote: 'Points to note',
+    risksFound: 'Risks found',
     sellPressure: 'Sell pressure',
     info: 'Info',
     otherChecks: 'Other checks',
   },
-  noRisk: 'No risk was found in the rules that had data.',
+  noRisk: 'No risk was found in the checks that had data.',
   unknownWord: 'unknown',
   unknownItem: (name, reason) => `${name}: unknown (${reason})`,
   trace: ({ sources, rule, threshold }) =>
@@ -377,11 +532,14 @@ const EN: ReportWording = {
     exitLiquidity: {
       value: (amount, atLeast) => `Exit liquidity: ${atLeast ? 'at least ' : ''}${amount}`,
       referencePool: (name) => `Largest exit pool: ${name}.`,
-      lowerBoundScan: (pools) => `Pools scanned: ${pools}; the list is longer, so this is a lower bound.`,
+      lowerBoundScan: (pools) => `Pools scanned: ${pools}; more pools with trades are listed, so this is a lower bound.`,
       lowerBoundPartial: (pools) => `Pools without data: ${pools}, so this is a lower bound.`,
       noTrustedPair: (trustedQuotes) =>
         `No pool pairs it with a trusted token (${trustedQuotes}); there is no visible way to sell it ` +
         `for one of them.`,
+      noActivePair: (trustedQuotes) =>
+        `Pools pair it with trusted tokens (${trustedQuotes}), but none was traded in the last 24 hours; ` +
+        `pools without trades are not counted, because their reserves can be stale or one-sided.`,
     },
     poolAge: {
       value: (age) => `Token age: at least ${age}`,
@@ -395,6 +553,7 @@ const EN: ReportWording = {
       value: (open) => `Freeze authority: ${open ? 'open' : 'closed'}`,
       explainOpen: 'Whoever holds it can freeze the tokens in your wallet; frozen tokens cannot be sold.',
     },
+    authorityFromRpc: "CoinGecko left this field empty; the value was read from the token's mint account (Solana RPC).",
     issuerControlled: (category) =>
       `The token is an issuer-managed asset (CoinGecko category: ${category}, verified on ` +
       `GeckoTerminal); this authority is normal for such tokens, so it is not scored as risk.`,
@@ -432,6 +591,27 @@ const EN: ReportWording = {
     gtScoreDetails: {
       value: (lowOnes, below) => `GeckoTerminal sub-scores below ${below}: ${lowOnes ?? 'none'}`,
     },
+  },
+  summaryRules: {
+    exitLiquidity: (amount, atLeast, meaning) =>
+      `Exit liquidity: ${atLeast ? 'at least ' : ''}${amount} (${meaning})`,
+    noTrustedExit: 'No pool was found where you could sell the token for a trusted token such as SOL or USDC',
+    noActiveExit:
+      'There were no trades in the last 24 hours in the pools where you could sell the token for a trusted token such as SOL or USDC',
+    poolAge: (age) => `Token age: at least ${age}`,
+    mintAuthorityOpen: 'Minting is still open: whoever holds that right can create new tokens at any time',
+    freezeAuthorityOpen: 'Freezing is still possible: whoever holds that right can freeze the tokens in your wallet',
+    holderConcentration: (share) => `Share held by the top 10 wallets: ${share}`,
+    sellPressurePools: (share) => `Share of sells in the last 24 hours: ${share}`,
+    sellPressureTrades: (share, window) => `Share of sells in recent trades: ${share} (last ${window})`,
+    volumeToLiquidity: (volume, direction) =>
+      direction === 'high'
+        ? `24h trading volume: ${volume}; unusually high for the money in the pools, which can mean fake trading`
+        : `24h trading volume: ${volume}; very low for the money in the pools, so buyers may be hard to find`,
+    priceChange24h: (change) => `24h price change: ${change}`,
+    gtScore: (score) => `GeckoTerminal trust score: ${score}/100`,
+    communityReports: (count) => `Suspicious reports from users: ${count}`,
+    gtScoreDetails: (lowOnes) => `Low GeckoTerminal sub-scores: ${lowOnes}`,
   },
 };
 
