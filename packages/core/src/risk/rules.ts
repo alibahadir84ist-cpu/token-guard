@@ -173,9 +173,31 @@ export function exitLiquidityUsd(pools: readonly PoolFact[]): number {
 
 const COMPOSITION_FIELDS = ['base_token_liquidity_usd', 'quote_token_liquidity_usd'];
 
+/**
+ * CoinGecko lists no pool for the token: the token pools endpoint gave an empty list, or answered 404
+ * for an address known to be a token (CoinGecko's token info has it, or Solana RPC read its mint
+ * account). Measured on 2026-12-05: every onchain endpoint answers 404 for an address CoinGecko does
+ * not list. Without proof that the address is a token a 404 stays unknown: it may be a wallet.
+ */
+export function noPoolsListed({ sections }: RawTokenSnapshot): boolean {
+  const { topPools, tokenInfo, mintAccount } = sections;
+  if (topPools.status === 'ok') return topPools.data.pools.length === 0;
+  return topPools.reason === 'not_found' && (tokenInfo.status === 'ok' || mintAccount.status === 'ok');
+}
+
 function exitLiquidity(ctx: RuleContext): Finding {
   const settings = ctx.config.rules.exitLiquidity;
+  const missingExit = settings.missingExitFloors;
   const { topPools, poolComposition } = ctx.snapshot.sections;
+  // No pool at all is a measurement: nothing to sell into, so exit liquidity is 0.
+  if (noPoolsListed(ctx.snapshot)) {
+    return finding('exitLiquidity', settings, {
+      ...levelFrom(0, settings.table),
+      floor: { ...missingExit.noPools, triggered: true },
+      measured: { exitLiquidityUsd: 0, poolsScanned: 0, trustedPairPools: 0 },
+      sources: [source(topPools, ['data'])],
+    });
+  }
   const sources = [
     source(topPools, ['relationships.base_token', 'relationships.quote_token', 'reserve_in_usd']),
     source(poolComposition, COMPOSITION_FIELDS),
@@ -252,11 +274,11 @@ function exitLiquidity(ctx: RuleContext): Finding {
   const { level, threshold, step } = levelFrom(total, settings.table);
   let floor = valueFloor(total, settings.exitFloors);
   // Nothing was pulled when there never was a trusted pair, or when no trusted pair was traded in the
-  // last 24 hours: same floor, accurate reason.
+  // last 24 hours: the floor for a missing exit, with an accurate reason.
   if (floor?.triggered && trusted.length === 0) {
-    floor = { ...floor, reason: settings.noTrustedPairReason };
+    floor = { ...missingExit.noTrustedPair, triggered: true };
   } else if (floor?.triggered && paired.length === 0) {
-    floor = { ...floor, reason: settings.noActivePairReason };
+    floor = { ...missingExit.noActivePair, triggered: true };
   }
   return finding('exitLiquidity', settings, {
     level,

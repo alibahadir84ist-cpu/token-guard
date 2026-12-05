@@ -78,7 +78,10 @@ export interface ReportSummary {
    * neither the list nor this line is shown.
    */
   noRisk: string | null;
-  /** Safety guidance by band; never investment advice. */
+  /**
+   * Safety guidance, never investment advice: the strongest floor reason's own sentence when a floor
+   * applies, otherwise the band's.
+   */
   advice: { heading: string; text: string };
 }
 
@@ -90,6 +93,14 @@ export interface ReportDetails {
   scoreLegend: string;
   /** The sources limited mode could not reach; set only in limited mode. */
   limitedMode: string | null;
+  /** Headings of the item lists below, in the report's language, so every view words them the same. */
+  sectionHeadings: {
+    unknowns: string;
+    risks: string;
+    sellPressure: string;
+    info: string;
+    otherChecks: string;
+  };
   unknowns: ReportItem[];
   /** Every risk outside the sell-pressure block, most important first. */
   risks: ReportItem[];
@@ -130,7 +141,8 @@ export function buildReport(
   return {
     language,
     address: assessment.address,
-    title: words.title(token ?? assessment.address),
+    // Without a name or symbol the title says so; the address has its own line and is never a name.
+    title: words.title(token ?? words.unknownToken),
     summary: summaryOf(assessment, token ?? words.thisToken, context),
     details: detailsOf(assessment, context),
     attribution: { ...COINGECKO_ATTRIBUTION },
@@ -155,8 +167,14 @@ function summaryOf(assessment: RiskAssessment, token: string, context: Context):
     risksHeading: assessment.band === 'low' ? words.headings.pointsToNote : words.headings.mainRisks,
     risks: risks.map((f) => ({ ruleId: f.ruleId, text: sentence(summaryLine(f, context)) })),
     noRisk,
-    advice: { heading: words.summary.adviceHeading, text: words.summary.advice[assessment.band ?? 'unknown'] },
+    advice: { heading: words.summary.adviceHeading, text: adviceOf(assessment, words) },
   };
+}
+
+/** The strongest floor's sentence (ties: rule order), or the band's guidance when no floor applies. */
+function adviceOf(assessment: RiskAssessment, words: ReportWording): string {
+  const strongest = [...assessment.floorsApplied].sort((a, b) => b.minScore - a.minScore)[0];
+  return strongest ? words.summary.floorAdvice[strongest.reason] : words.summary.advice[assessment.band ?? 'unknown'];
 }
 
 function detailsOf(assessment: RiskAssessment, context: Context): ReportDetails {
@@ -171,6 +189,13 @@ function detailsOf(assessment: RiskAssessment, context: Context): ReportDetails 
     limitedMode: assessment.limitedMode.active
       ? words.limitedModeDetails(missingSources(assessment, context))
       : null,
+    sectionHeadings: {
+      unknowns: words.headings.unknowns,
+      risks: words.headings.risksFound,
+      sellPressure: words.headings.sellPressure,
+      info: words.headings.info,
+      otherChecks: words.headings.otherChecks,
+    },
     unknowns: findings.filter((f) => f.status === 'unknown' && !isSellPressure(f)).map(item),
     risks: rankRisks(findings).filter((f) => !isSellPressure(f)).map(item),
     sellPressure: SELL_PRESSURE_RULES.flatMap((ruleId) => findings.filter((f) => f.ruleId === ruleId)).map(item),
@@ -196,12 +221,13 @@ export function renderReportText(report: TokenReport, options: { details?: boole
     summary.risks.forEach((risk, index) => lines.push(`${index + 1}. ${risk.text}`));
   }
   lines.push('', `${summary.advice.heading} ${summary.advice.text}`);
-  if (options.details) lines.push('', ...detailLines(report.details, words));
+  if (options.details) lines.push('', ...detailLines(report.details));
   lines.push('', `${report.attribution.text} (${report.attribution.url})`, report.disclaimer);
   return lines.join('\n');
 }
 
-function detailLines(details: ReportDetails, { headings }: ReportWording): string[] {
+function detailLines(details: ReportDetails): string[] {
+  const headings = details.sectionHeadings;
   const lines = [`--- ${details.heading} ---`, details.scoreLine, details.scoreLegend];
   if (details.limitedMode) lines.push(`!! ${details.limitedMode}`);
   const block = (
@@ -218,7 +244,7 @@ function detailLines(details: ReportDetails, { headings }: ReportWording): strin
     });
   };
   block(headings.unknowns, details.unknowns, () => '?');
-  block(headings.risksFound, details.risks, (_entry, index) => `${index + 1}.`);
+  block(headings.risks, details.risks, (_entry, index) => `${index + 1}.`);
   block(headings.sellPressure, details.sellPressure, (entry) => SELL_PRESSURE_MARKERS[entry.status]);
   block(headings.info, details.info, () => 'i');
   block(headings.otherChecks, details.otherChecks, () => '✓');
@@ -356,6 +382,11 @@ function stringParam(note: Note | undefined, key: string): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
+/** CoinGecko lists no pool for the token at all (the rule measured 0 pools). */
+function noPools(finding: Finding): boolean {
+  return measuredNumber(finding, 'poolsScanned') === 0;
+}
+
 /**
  * Trusted-pair pools exist, but none was traded in the last 24 hours. Assessments made before the
  * inactive-pool count existed lack it: then this is false and their wording stays as it was.
@@ -394,6 +425,7 @@ function summaryLine(finding: Finding, context: Context): string {
 
   switch (finding.ruleId) {
     case 'exitLiquidity': {
+      if (noPools(finding)) return wording.noPools;
       if (measured('trustedPairPools') === 0) return wording.noTrustedExit;
       if (noActiveExit(finding)) return wording.noActiveExit;
       const usd = measured('exitLiquidityUsd');
@@ -500,7 +532,8 @@ function knownLines(finding: Finding, context: Context): Lines {
       const partial = noteOf(finding, 'EXIT_LIQUIDITY_PARTIAL');
       const quotes = stringParam(noteOf(finding, 'EXIT_LIQUIDITY_DEFINITION'), 'trustedQuotes') ?? '';
       let definition = EXIT_LIQUIDITY_TEXT[language].explain(quotes);
-      if (measured('trustedPairPools') === 0) definition = rules.exitLiquidity.noTrustedPair(quotes);
+      if (noPools(finding)) definition = rules.exitLiquidity.noPools;
+      else if (measured('trustedPairPools') === 0) definition = rules.exitLiquidity.noTrustedPair(quotes);
       else if (noActiveExit(finding)) definition = rules.exitLiquidity.noActivePair(quotes);
       const details = [definition];
       const reference = text('referencePoolName');

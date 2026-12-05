@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { CoinGeckoClient, DEFAULT_RATE_LIMIT_PER_MINUTE } from './coingecko/client';
+import { CoinGeckoClient } from './coingecko/client';
 import { SolanaRpcClient } from './solana/rpc';
 
 /** Walks up from `startDir` to the npm workspace root (the package.json that declares "workspaces"). */
@@ -35,13 +35,38 @@ export function loadRootEnv(startDir: string): string | undefined {
   return envPath;
 }
 
-/** Builds a client from COINGECKO_API_KEY and COINGECKO_RATE_LIMIT_PER_MIN. */
+/**
+ * FORCE_LIMITED_MODE=1 (or true, yes) runs the keyless client even when a key is set, so limited mode
+ * can be tried without touching .env.
+ */
+export function limitedModeForced(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(?:1|true|yes)$/i.test(env.FORCE_LIMITED_MODE?.trim() ?? '');
+}
+
+/**
+ * COINGECKO_RATE_LIMIT_PER_MIN when it holds a whole number of at least 1. Otherwise undefined, and
+ * the risk config's default for the client mode applies.
+ */
+export function rateLimitFromEnv(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const value = env.COINGECKO_RATE_LIMIT_PER_MIN?.trim();
+  const rate = value ? Number(value) : Number.NaN;
+  return Number.isInteger(rate) && rate >= 1 ? rate : undefined;
+}
+
+/**
+ * Builds the CoinGecko client from COINGECKO_API_KEY (left out when FORCE_LIMITED_MODE is set). The
+ * request budget is COINGECKO_RATE_LIMIT_PER_MIN when set, otherwise the config default for the mode.
+ */
 export function createClientFromEnv(env: NodeJS.ProcessEnv = process.env): CoinGeckoClient {
-  const rate = Number(env.COINGECKO_RATE_LIMIT_PER_MIN);
   return new CoinGeckoClient({
-    apiKey: env.COINGECKO_API_KEY,
-    rateLimitPerMinute: Number.isFinite(rate) && rate >= 1 ? rate : DEFAULT_RATE_LIMIT_PER_MINUTE,
+    apiKey: limitedModeForced(env) ? undefined : env.COINGECKO_API_KEY,
+    rateLimitPerMinute: rateLimitFromEnv(env),
   });
+}
+
+/** Why the client runs keyless, for startup warnings: it names a variable, never a value. */
+export function keylessReason(env: NodeJS.ProcessEnv = process.env): string {
+  return limitedModeForced(env) ? 'FORCE_LIMITED_MODE is set' : 'COINGECKO_API_KEY is not set';
 }
 
 /**

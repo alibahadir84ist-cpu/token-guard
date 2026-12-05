@@ -523,6 +523,26 @@ describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority 
     expect(sections.coinData).toMatchObject({ status: 'unavailable', reason: 'skipped' });
   });
 
+  it('uses a mint account the caller already read instead of reading it again', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/info`]: tokenInfo({ mint_authority: null, freeze_authority: 'no' }),
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const { rpcFetch, solanaRpc } = mockRpc({ mintAuthority: null, freezeAuthority: null });
+    const alreadyRead = { program: 'spl-token' as const, mintAuthority: HOLDER, freezeAuthority: null, slot: 9 };
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc, mintAccount: alreadyRead });
+
+    expect(rpcFetch).not.toHaveBeenCalled();
+    expect(sections.mintAccount).toEqual({
+      status: 'ok',
+      endpointId: 'solana-rpc-mint-account',
+      path: `getAccountInfo/${USDC}`,
+      data: alreadyRead,
+    });
+  });
+
   it('looks up the coin categories when the mint account shows an open authority', async () => {
     const fetchMock = routedFetch({
       ...fullRoutes,

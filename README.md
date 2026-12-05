@@ -11,10 +11,11 @@ A security assistant for Solana tokens. You enter a token address. The app compu
 - **Exit liquidity, not headline liquidity.** Only the trusted side of a pool counts (SOL, USDC, USDT and liquid staking SOL), and only pools traded in the last 24 hours, so wash-traded and stale pools cannot make a token look safer.
 - **Honest about missing data.** Missing data is shown as "unknown" with a confidence and a min-max range; it never makes a token look safer.
 - **Mint and freeze authority from the chain.** When CoinGecko leaves them empty, they are read from the token's mint account over Solana RPC.
+- **A simple web page.** Paste an address and get the summary card; open "Details" for every source, rule and threshold. It starts in Turkish for a browser set to Turkish and in English otherwise, and switches language without a new check.
 
 ## Status
 
-The risk engine and the two-layer (summary + details) English/Turkish report generator are ready. The API route, the web UI and the wallet scan are next.
+The risk engine, the two-layer (summary + details) English/Turkish report, the API and the web page are ready. The wallet scan and the optional LLM summary are next.
 
 ## Running
 
@@ -30,9 +31,23 @@ npm run report -- <solana-token-address> --details   # full report with sources,
 npm run report -- --from=fixtures/demo/night-after-1333-pro.json   # saved demo, without calling the API
 ```
 
-It also runs without a key. In that case **limited mode** kicks in, and every output says so clearly.
+Web page (two terminals):
 
-`SOLANA_RPC_URL` is optional. If CoinGecko leaves a token's mint or freeze authority empty, the value is read from the token's mint account (Solana RPC). If it is not set, that value stays "unknown". Provider URLs can contain a key, so this value is treated as a secret too.
+```bash
+npm run dev -w @token-guard/api   # API on http://localhost:8787; reads .env, the key stays on the server
+npm run dev -w @token-guard/web   # open http://localhost:5173; /api requests go to the API
+```
+
+It also runs without a key. In that case **limited mode** kicks in, and every output says so clearly. To try limited mode while a key is in `.env`, start the API with `FORCE_LIMITED_MODE=1` (for example `FORCE_LIMITED_MODE=1 npm run dev -w @token-guard/api` in bash).
+
+`SOLANA_RPC_URL` is optional, but recommended. Each check first reads the address's mint account over Solana RPC: a wallet or program address is turned away with a clear message, and a mint or freeze authority that CoinGecko leaves empty is read from it. Without it, such an authority stays "unknown". Provider URLs can contain a key, so this value is treated as a secret too.
+
+## API
+
+- `GET /api/health`: `{ "status": "ok", "limitedMode": false }`.
+- `GET /api/check/<address>`: the score, band, confidence and range, and the report in English and Turkish.
+- Errors: `{ "error": { "code", "message" } }` with the codes `invalid_address` (400), `not_a_token` (422: the address holds no token mint), `rate_limited` (429, `Retry-After`), `not_found` (404), `bad_request` (400) and `internal_error` (500).
+- Each client IP can start `API_RATE_LIMIT_PER_MIN` checks a minute (default 10). Upstream, the server makes at most `COINGECKO_RATE_LIMIT_PER_MIN` CoinGecko calls a minute (default 400 with a key, from the config).
 
 ## Report
 

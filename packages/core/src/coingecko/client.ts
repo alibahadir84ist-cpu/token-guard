@@ -1,3 +1,4 @@
+import { RISK_CONFIG } from '../risk/config';
 import { TtlCache } from './cache';
 import { RateLimiter, realSleep, type Sleep } from './rate-limiter';
 
@@ -18,8 +19,6 @@ export const KEYLESS_CORE_BASE_URL = 'https://api.coingecko.com/api/v3';
 /** `onchain` = GeckoTerminal paths (`/networks/...`); `core` = CoinGecko coin paths (`/coins/...`). */
 export type ApiRoot = 'onchain' | 'core';
 
-export const DEFAULT_CACHE_TTL_MS = 60_000;
-export const DEFAULT_RATE_LIMIT_PER_MINUTE = 30;
 /**
  * Keyless (public) API pace. The docs give no number: "IP-based rate limiting, shared across all
  * users on the same IP", and failed requests count too (docs/errors-and-rate-limits). Measured on
@@ -30,6 +29,7 @@ export const DEFAULT_RATE_LIMIT_PER_MINUTE = 30;
  */
 export const KEYLESS_RATE_LIMIT_PER_MINUTE = 4;
 const RATE_WINDOW_MS = 60_000;
+const MS_PER_SECOND = 1_000;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_RETRY_AFTER_MS = 60_000;
 const DEFAULT_RETRY_AFTER_MS = 2_000;
@@ -62,8 +62,10 @@ export class CoinGeckoApiError extends Error {
 export interface CoinGeckoClientOptions {
   /** Paid API key. When missing or blank the client runs in keyless dev mode. */
   apiKey?: string | undefined;
+  /** Default: the risk config's `coingecko.cacheTtlSeconds`. */
   cacheTtlMs?: number;
-  rateLimitPerMinute?: number;
+  /** Default: the risk config's `coingecko.rateLimitPerMinute` for the client mode. */
+  rateLimitPerMinute?: number | undefined;
   timeoutMs?: number;
   fetch?: FetchLike;
   now?: () => number;
@@ -93,11 +95,11 @@ export class CoinGeckoClient {
     this.baseUrl = this.mode === 'pro' ? PRO_ONCHAIN_BASE_URL : KEYLESS_ONCHAIN_BASE_URL;
     this.coreBaseUrl = this.mode === 'pro' ? PRO_CORE_BASE_URL : KEYLESS_CORE_BASE_URL;
     this.#cache = new TtlCache({
-      ttlMs: options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS,
+      ttlMs: options.cacheTtlMs ?? RISK_CONFIG.coingecko.cacheTtlSeconds * MS_PER_SECOND,
       ...(options.now ? { now: options.now } : {}),
     });
     this.#sleep = options.sleep ?? realSleep;
-    const requested = options.rateLimitPerMinute ?? DEFAULT_RATE_LIMIT_PER_MINUTE;
+    const requested = options.rateLimitPerMinute ?? RISK_CONFIG.coingecko.rateLimitPerMinute[this.mode];
     this.rateLimitPerMinute =
       this.mode === 'keyless' ? Math.min(requested, KEYLESS_RATE_LIMIT_PER_MINUTE) : requested;
     this.#limiter = new RateLimiter({

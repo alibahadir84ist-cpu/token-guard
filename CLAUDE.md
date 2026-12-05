@@ -7,14 +7,14 @@ Token Guard is a security assistant for Solana tokens. The user enters a Solana 
 ## Language
 
 - **Everything in the repo is in English:** README.md, CLAUDE.md, docs/, code, comments, tests, commit messages, error messages and logs. Tests contain Turkish only where they check Turkish product text.
-- The report text the product shows to users stays in **Turkish and English** ([packages/core/src/report/glossary.ts](packages/core/src/report/glossary.ts)). The web UI's default language is **English**; Turkish can be selected.
+- The report text the product shows to users stays in **Turkish and English** ([packages/core/src/report/glossary.ts](packages/core/src/report/glossary.ts)). The web UI starts in the reader's saved choice, otherwise in Turkish when the browser's language starts with `tr` and in **English** for any other; the reader's choice is remembered (localStorage).
 - **Talk to the user in Turkish** in the chat.
 
 ## Parts (no Telegram bot)
 
 1. **packages/core**: CoinGecko client, risk engine and report generator. The API server uses this package.
-2. **apps/api**: A small Express server. The web page sends the address here, and the server calls core. The CoinGecko key lives **only here**.
-3. **apps/web**: A simple web page with Vite + React. It has an address box, a report card and a TR/EN switch. A Solana wallet will also be connected (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter), and every SPL token in the wallet will be scanned in one go. The web page **never** goes to CoinGecko directly.
+2. **apps/api**: A small Express server (`GET /api/health`, `GET /api/check/:address`). The web page sends the address here, and the server calls core. The CoinGecko key and the Solana RPC URL live **only here**.
+3. **apps/web**: A simple web page with Vite + React. It has an address box, a report card and a TR/EN switch. A Solana wallet will also be connected (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter), and every SPL token in the wallet will be scanned in one go. The web page **never** goes to CoinGecko directly; it imports only `@token-guard/core/browser`.
 
 ## Folder structure
 
@@ -37,18 +37,22 @@ token-guard/
 │  ├─ src/risk/score.ts         # findings -> score, band, confidence, min-max range, floors
 │  ├─ src/risk/engine.ts        # assessToken(snapshot) -> RiskAssessment
 │  ├─ src/solana/address.ts     # base58 address validation
-│  ├─ src/solana/rpc.ts         # Solana JSON-RPC: mint account (getAccountInfo) when CoinGecko leaves an authority empty
+│  ├─ src/solana/rpc.ts         # Solana JSON-RPC: mint account (getAccountInfo): is it a token, and the authorities CoinGecko leaves empty
 │  ├─ src/env.ts                # loads <repo root>/.env, builds the client
 │  ├─ src/attribution.ts        # "Data provided by CoinGecko" + link
 │  ├─ src/report/glossary.ts    # ALL user-facing TR/EN report wording (bands, rules, unknown reasons, lines)
 │  ├─ src/report/format.ts      # Intl number/time formats per language; lower bounds rounded down
 │  ├─ src/report/report.ts      # buildReport(assessment, lang) -> TokenReport { summary, details }; renderReportText()
+│  ├─ src/report/token-check.ts # toTokenCheck(assessment) -> TokenCheck: headline figures + the report in TR and EN (the API's answer)
+│  ├─ src/check.ts              # checkToken(client, address, { solanaRpc }): mint account first (NotATokenError), snapshot -> assessment -> TokenCheck
+│  ├─ src/api-contract.ts       # JSON shapes shared by apps/api and apps/web (error codes, health)
+│  ├─ src/browser.ts            # Node-free entry `@token-guard/core/browser` for apps/web: no env.ts, no API clients
 │  ├─ scripts/fetch-raw.ts      # prints raw CoinGecko data for one token
 │  ├─ scripts/assess.ts         # runs the risk engine on tokens, prints findings + comparison table
 │  ├─ scripts/report.ts         # prints TR/EN reports, live or from saved `assess --json` output
 │  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/, test/solana/
-├─ apps/api/                    # Express: src/app.ts (createApp), src/server.ts, test/
-└─ apps/web/                    # Vite + React: index.html, src/, test/
+├─ apps/api/                    # Express: src/app.ts (routes, tokenChecker), rate-limit.ts, settings.ts, errors.ts, server.ts; test/
+└─ apps/web/                    # Vite + React: src/App.tsx, ReportCard.tsx, api.ts, i18n.ts (page wording EN/TR), styles.css; test/
 ```
 
 ## Commands (from the repo root)
@@ -63,8 +67,9 @@ token-guard/
 | `npm run assess -- <address...> [--json] [--max-pages=N]` | Runs the risk engine: findings, sources, thresholds, comparison table |
 | `npm run report -- <address...> [--lang=tr] [--details]` | Prints the summary of the Turkish and English reports; `--details` prints the full report (`--lang` for one language) |
 | `npm run report -- --from=<file.json>` | Prints the report from a saved `assess --json` output without calling the API (e.g. `fixtures/demo/`) |
-| `npm run dev -w @token-guard/api` | Starts the API (port 8787) |
-| `npm run dev -w @token-guard/web` | Starts the web app (proxies `/api` requests to 8787) |
+| `npm run dev -w @token-guard/api` | Starts the API on port 8787 and restarts it on changes (`npm start -w @token-guard/api` without watching) |
+| `npm run dev -w @token-guard/web` | Starts the web app on http://localhost:5173 (proxies `/api` requests to 8787) |
+| `npm run build -w @token-guard/web` | Builds the web app into `apps/web/dist/` (ignored by git) |
 
 ## Rules (mandatory)
 
@@ -82,13 +87,16 @@ token-guard/
   - Reference pool: the active pool with the highest exit liquidity.
   - Every mint added to the list is checked both ways: token info (symbol, coin id, `gt_verified`) and `platforms.solana` in `/coins/{id}`.
 - **Pool scan** (`poolScan`): pages are walked until the list ends, until the first page that lists an inactive pool (the endpoint lists active pools first; measured, [docs/endpoints.md](docs/endpoints.md) Note 9), or until `poolScan.maxPages` (pro 20, keyless 3). Exit liquidity is exact once the active pools end and a lower bound ("at least") when the page budget runs out first.
-- **Exit liquidity floors** (`exitLiquidity.exitFloors`):
+- **Exit liquidity floors** (`exitLiquidity.exitFloors`; 80 is for pulled liquidity alone):
   - Below $1,000: at least 80 points (`LIQUIDITY_PULLED`, "liquidity pulled", "very high risk").
   - Below $10,000: at least 50 points.
-  - If there is no trusted-pair pool at all, the floor is the same, and the reason is `NO_TRUSTED_EXIT`.
-  - If trusted-pair pools exist but none is active, the floor is the same, and the reason is `NO_ACTIVE_EXIT` ("no trades in its trusted pools for 24 hours").
+  - An exit that is missing rather than pulled gets its own floor (`exitLiquidity.missingExitFloors`, 60 points each, the "high risk" band):
+    - no pool at all: `NO_POOLS` ("no trading pools found on known DEXes"). The token pools endpoint gave an empty list, or answered 404 for an address known to be a token (token info has it, or Solana RPC read its mint account). Without that proof a 404 stays unknown, because the address may be a wallet;
+    - no trusted-pair pool: `NO_TRUSTED_EXIT`;
+    - trusted-pair pools exist but none is active: `NO_ACTIVE_EXIT` ("no trades in the last 24 hours").
 - **Sell pressure:** If the window of the recent trades is shorter than 1 hour (`sellPressureTrades.shortWindow`), the main source is the 24h counts of the pools. Recent trades only support (weight 1). The window length is always shown in the report.
 - **Age floor:** A token younger than 1 day gets at least 50 points, a token younger than 7 days at least 30 points (`poolAge.ageFloors`). Reason code `VERY_NEW_TOKEN` ("very new token"). Every floor is reported with a reason code (`floorsApplied[].reason`).
+- **Is it a token?** With `SOLANA_RPC_URL` set, `checkToken` reads the mint account before any CoinGecko call. No account, or an account that is not an SPL Token or Token-2022 mint (a wallet, a program, a token account), throws `NotATokenError` and nothing is checked. Any other RPC failure (rate limit, network) leaves the question open and the check goes on. The account read is passed to the snapshot, so it is read once per check.
 - **Mint and freeze authority:** CoinGecko's `"yes"` / `"no"` answer is used first. If CoinGecko leaves the field empty and `SOLANA_RPC_URL` is set, the mint account is read from Solana RPC (`getAccountInfo`, jsonParsed; SPL Token and Token-2022). `null` means the authority was removed (closed). The source is written in the report as "Solana RPC (mint account)" (note code `AUTHORITY_FROM_RPC`). If neither source has it, the report says "unknown"; it is never taken as closed.
 
 ### LLM summary (optional)
@@ -104,10 +112,10 @@ token-guard/
 
 ### CoinGecko API
 - The paid (Analyst) key is used. Base URL `https://pro-api.coingecko.com/api/v3` (`/onchain` is added for onchain), header `x-cg-pro-api-key` (verified in the docs). Authentication by query string is **not** used.
-- Requests are cached: the same request is kept for **60 s**, and identical concurrent requests are merged into one.
-- The rate limit is respected: client-side `COINGECKO_RATE_LIMIT_PER_MIN` (default 30). On a 429, `Retry-After` is honoured and the request is retried once. If the header is 0 or invalid, the client waits 2 s in pro mode and 60 s in keyless mode.
+- Requests are cached: the same request is kept for `coingecko.cacheTtlSeconds` (**60 s**, in `config.ts`), and identical concurrent requests are merged into one.
+- The rate limit is respected on the client side: `COINGECKO_RATE_LIMIT_PER_MIN` when it is set, otherwise `coingecko.rateLimitPerMinute` in `config.ts` (pro **400**, under the Analyst plan's 500 a minute; keyless 30, which the client caps to the measured 4). The API server's startup line says which one applies. On a 429, `Retry-After` is honoured and the request is retried once. If the header is 0 or invalid, the client waits 2 s in pro mode and 60 s in keyless mode.
 - Endpoints and fields are **never guessed**. If a new field is needed, it is first verified in the documentation: fetch the endpoint page with `.md` appended (e.g. `https://docs.coingecko.com/reference/token-info-contract-address.md`) or search the docs MCP (`https://docs.coingecko.com/mcp`, tool name **`search_coingecko_api`**). Then update [docs/endpoints.md](docs/endpoints.md).
-- **Keyless development mode = "limited mode":** If `COINGECKO_API_KEY` is empty, the client uses `https://api.geckoterminal.com/api/v2` for onchain and `https://api.coingecko.com/api/v3` for coin data. Analyst+ endpoints are not called in this mode; they are reported as `requires_api_key`. This mode **never kicks in silently**: the scripts and the API server warn at startup, and `RiskAssessment.limitedMode.active` is true. The public API's per-IP limit was measured: requests are slowed to 4 a minute (15 s apart) and the pool scan is limited to 3 pages ([docs/endpoints.md](docs/endpoints.md), Note 3). **The UI and the report must show it clearly as "limited mode"** (a requirement for later phases).
+- **Keyless development mode = "limited mode":** If `COINGECKO_API_KEY` is empty, or `FORCE_LIMITED_MODE=1` is set (to try limited mode without touching `.env`), the client uses `https://api.geckoterminal.com/api/v2` for onchain and `https://api.coingecko.com/api/v3` for coin data. Analyst+ endpoints are not called in this mode; they are reported as `requires_api_key`. This mode **never kicks in silently**: the scripts and the API server warn at startup and name the cause, and `RiskAssessment.limitedMode.active` is true. The public API's per-IP limit was measured: requests are slowed to 4 a minute (15 s apart) and the pool scan is limited to 3 pages ([docs/endpoints.md](docs/endpoints.md), Note 3). **The UI and the report must show it clearly as "limited mode"**: the report has its lines, and the web page shows a banner from `/api/health` before any check, as well as the report's lines in the card.
 - **Perspective of pool figures:** The token pools endpoint gives `transactions` and `price_change_percentage` for the queried token. The pools multi and pool endpoints give them for the base token. This is kept in `EndpointSpec.poolFiguresPerspective`, and flipping follows it.
 
 ### Every output shown to users
@@ -117,6 +125,7 @@ token-guard/
 ### Report (`src/report/`)
 - It is template-based and uses only the figures in `RiskAssessment`. `TokenReport` has two layers: `summary` (the default view) and `details`. The web UI shows them separately; the future LLM layer will use the same structure. The attribution (`attribution`) and the disclaimer (`disclaimer`) sit under both views.
 - The **summary** is written in plain language. It has no technical terms such as source, rule, threshold, confidence, range or endpoint names. Its parts:
+  - the title: the token's name and symbol, or "Unknown token" / "Bilinmeyen token" without them (the address has its own line and is never shown as a name),
   - a one-sentence verdict: the band, the score and the reasons of triggered floors; if missing data could raise the band, the top of the range is added too,
   - the limited-mode line (only when active),
   - the "Some data is missing" line: only when confidence is below `config.summary.minConfidence` (80%); the missing topics are named in plain words,
@@ -125,7 +134,7 @@ token-guard/
     - the list is never padded, and recent trades that only support are not listed;
     - rules in `config.summary.technicalRules` (gtScoreDetails, gtScore, volumeToLiquidity) are listed only if they change the band;
     - exit liquidity is explained in one short sentence: "the most money you could take out of the pools by selling the token",
-  - a "What should you do?" line: safety guidance by band. It is not investment advice, and the word "safe" is never used anywhere.
+  - a "What should you do?" line: one short, factual sentence for the strongest triggered floor (`summary.floorAdvice`, e.g. "Liquidity has been pulled: if you buy, you most likely won't be able to sell."), otherwise safety guidance by band. It is not investment advice, and the word "safe" is never used anywhere.
   - Sell pressure that is not a risk does not appear in the summary.
 - The **details** contain:
   - the score line (confidence, range) and its explanation,
@@ -138,7 +147,22 @@ token-guard/
   Each item has its source (endpoint + fields; "Solana RPC (mint account)" for the mint account), its rule and the matched threshold. The threshold is worded in the reader's language from `Finding.step`. The long definition of exit liquidity is here too.
 - In the CLI, `npm run report` prints the summary and `--details` the full report.
 - All report text shown to users lives in `glossary.ts`. Turkish templates never attach a suffix to a number ("Label: value") and speak to the reader as "sen".
+- The report carries the headings of its detail lists (`details.sectionHeadings`), so the CLI and the web word them the same without the glossary.
 - Lower bounds (age, dollars, duration) are rounded down. A figure that is not carried is written as "unknown".
+
+### API and web page (`apps/api`, `apps/web`)
+- `GET /api/health` answers `{ status: 'ok', limitedMode }`. `GET /api/check/:address` answers a `TokenCheck`: the headline figures and the report in TR and EN, so switching the language needs no new request.
+- Errors have one shape, `{ error: { code, message, retryAfterSeconds? } }` (`api-contract.ts`):
+  - `invalid_address` (400): checked as base58 before any check;
+  - `not_a_token` (422): Solana RPC shows no token mint at the address (`NotATokenError`); CoinGecko is not called;
+  - `rate_limited` (429, with `Retry-After`);
+  - `not_found` (404) and `bad_request` (400, e.g. a malformed URL);
+  - `internal_error` (500): the client gets no details; the server logs the error.
+- Rate limit: a fixed window per client IP, `API_RATE_LIMIT_PER_MIN` checks a minute (default 10); `/api/health` is not limited. The CoinGecko client still paces the upstream calls on its own (`COINGECKO_RATE_LIMIT_PER_MIN`). Express trusts no proxy, so behind a reverse proxy every client would share one IP: a deployment must set this up first.
+- The server wires Solana RPC (`SOLANA_RPC_URL`) into every check and says at startup when it is missing. It logs one line per check (address, score, band, time) and never an env value. Every answer has `Cache-Control: no-store`.
+- `apps/web` imports only `@token-guard/core/browser`. `packages/core/test/browser.test.ts` checks that its runtime imports reach no Node module, no `env.ts` and no CoinGecko or RPC client.
+- The page's own wording (form, status lines, errors, the empty box) lives in `apps/web/src/i18n.ts`, with the start language (`preferredLanguage`: saved choice, then `navigator.language`) and `rememberLanguage` (localStorage, in try/catch). Turkish speaks as "sen", and no text says "safe" (tested). `index.html` has `translate="no"` and `<meta name="google" content="notranslate">`, so a browser does not machine-translate the page over its own TR/EN switch. The report's wording comes from the API. The shared disclaimer is `DISCLAIMER_TEXT` in `glossary.ts`.
+- The card shows the summary first and folds the details under "Details" / "Ayrıntılar". The attribution and the disclaimer end the card, and the page shows them at its foot while no card is shown. The band colours never use green for "low".
 
 ### Way of working
 - Work in small, working steps. At the end of each phase, run `npm run check`, summarize what was done in 2-3 sentences and **stop**. Do not move to the next phase without the user's approval.
@@ -149,7 +173,8 @@ token-guard/
 
 - Node ≥ 22, ESM (`"type": "module"`), TS `moduleResolution: bundler`. TS files run with `tsx`. Core exports its TS source directly through the `exports` field (no build step).
 - **TypeScript 6:** the `types` default is now `[]`. Each package's tsconfig lists the types it needs explicitly (`node`, `vite/client`).
-- **Vitest 5:** The root `test.projects` runs every workspace as its own project; the project name comes from the `name` field in `package.json`. Web tests are written with `react-dom/server` instead of jsdom.
+- **Vitest 5:** The root `test.projects` runs every workspace as its own project; the project name comes from the `name` field in `package.json`. Web tests are written with `react-dom/server` instead of jsdom; they build reports from `fixtures/demo/` with `toTokenCheck`.
+- **Core entries:** `@token-guard/core` (everything, Node) and `@token-guard/core/browser` (Node-free, for the web). The web tsconfig has no Node types, so the web typecheck fails if the browser entry ever reaches Node code.
 - **ESLint 10:** flat config. `typescript-eslint` recommended; for web, `reactHooks.configs.flat.recommended`.
 - Numeric CoinGecko fields arrive as high-precision **strings**; they are stored raw, and conversion happens where a figure is used (`coingecko/numbers.ts`).
 - Known data pitfalls are listed in the "Caveat and handling" column of [docs/endpoints.md](docs/endpoints.md):
@@ -161,7 +186,8 @@ token-guard/
   - pool figures coming from a different perspective depending on the endpoint (only composition fields are read from pools/multi),
   - 300 trades covering only a few seconds on high-volume tokens,
   - the `label` field coming back empty,
-  - CoinGecko leaving the mint and freeze authority fields empty (filled from the mint account).
+  - CoinGecko leaving the mint and freeze authority fields empty (filled from the mint account),
+  - CoinGecko answering 404 for an address it lists no pool for (a token without pools and a wallet look the same; "no pools" only for a known token).
 
   The top pools list is not sorted by liquidity, and active pools come first ([docs/endpoints.md](docs/endpoints.md), Note 9). So the scan stops where the active pools end, and exit liquidity is a lower bound only when the page budget runs out first.
 
@@ -189,4 +215,18 @@ token-guard/
   - NIGHT demo recordings (`fixtures/demo/`).
 
   *Approved (2026-12-05).* Then, by the user's decision on the top pools ordering (Note 9): only active pools count and the scan runs until the active pools end (pro budget 20 pages); tried live with Bonk, JUP and USDC. The docs were moved to English.
-- [ ] Next phases: API route and web UI (phase 4), optional LLM layer, wallet scan
+- [x] **Phase 4:** the API and the web page.
+  - `GET /api/check/:address` with Solana RPC wired in and a rate limit per client IP;
+  - the web page: EN by default, a TR switch, the summary card with the details folded under it, and the CoinGecko attribution;
+  - tried live with NIGHT and Bonk, through the API and in the browser.
+
+  Fixes after the user's browser test (2026-12-05):
+  - `NO_ACTIVE_EXIT` and `NO_TRUSTED_EXIT` floors 80 -> 60 (80 only for pulled liquidity);
+  - CoinGecko request budget and cache time in `config.ts` (pro 400);
+  - no machine translation, start language from the browser, the choice remembered;
+  - not-a-token check over Solana RPC (`not_a_token`), `NO_POOLS`, "Unknown token" in the title;
+  - advice sentences by floor reason, an "empty box" message;
+  - `FORCE_LIMITED_MODE`, limited mode tried in the browser.
+
+  *Waiting for the user's approval.*
+- [ ] Next phases: optional LLM layer, wallet scan

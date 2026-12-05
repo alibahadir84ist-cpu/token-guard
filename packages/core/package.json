@@ -5,7 +5,8 @@
   "description": "CoinGecko client, risk engine and report generator for Token Guard.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./browser": "./src/browser.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

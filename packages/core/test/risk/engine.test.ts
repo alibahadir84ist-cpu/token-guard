@@ -103,6 +103,20 @@ describe('risk config (single source of weights and thresholds)', () => {
     expect(bandOf(pulled?.minScore ?? 0, RISK_CONFIG)).toBe('critical');
   });
 
+  it('keeps the critical floor for pulled liquidity alone: a missing exit is high risk', () => {
+    const { missingExitFloors } = RISK_CONFIG.rules.exitLiquidity;
+    expect(missingExitFloors).toEqual({
+      noPools: { minScore: 60, reason: 'NO_POOLS' },
+      noTrustedPair: { minScore: 60, reason: 'NO_TRUSTED_EXIT' },
+      noActivePair: { minScore: 60, reason: 'NO_ACTIVE_EXIT' },
+    });
+    for (const floor of Object.values(missingExitFloors)) expect(bandOf(floor.minScore, RISK_CONFIG)).toBe('high');
+  });
+
+  it('keeps the CoinGecko request budget under the Analyst plan and the keyless default where the user set them', () => {
+    expect(RISK_CONFIG.coingecko).toEqual({ rateLimitPerMinute: { pro: 400, keyless: 30 }, cacheTtlSeconds: 60 });
+  });
+
   it('defines bands from the highest score down to 0', () => {
     const scores = RISK_CONFIG.bands.map((b) => b.minScore);
     expect([...scores].sort((a, b) => b - a)).toEqual(scores);

@@ -19,6 +19,7 @@ import {
   createClientFromEnv,
   createSolanaRpcFromEnv,
   fetchRawTokenSnapshot,
+  keylessReason,
   loadRootEnv,
   renderReportText,
   type RiskAssessment,
@@ -74,7 +75,7 @@ async function fetchAssessments(addresses: string[], maxPoolPages: number | unde
     console.warn(
       [
         '',
-        '!! LIMITED MODE: COINGECKO_API_KEY is not set. Using the keyless public API (DEV ONLY).',
+        `!! LIMITED MODE: ${keylessReason()}. Using the keyless public API (DEV ONLY).`,
         `!! Requests are paced to ${client.rateLimitPerMinute}/min (public per-IP limit): a scan takes minutes.`,
         '',
       ].join('\n'),

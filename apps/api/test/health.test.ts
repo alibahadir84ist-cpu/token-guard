@@ -1,27 +1,33 @@
-import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createApp } from '../src/app';
+import { CoinGeckoClient } from '@token-guard/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, tokenChecker, type TokenChecker } from '../src/app';
+import { collectingLogger, getJson, start, type Running } from './helpers';
 
-let server: Server;
-let baseUrl: string;
+let running: Running | undefined;
 
-beforeAll(async () => {
-  server = await new Promise<Server>((resolve) => {
-    const s = createApp().listen(0, () => resolve(s));
-  });
-  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
+async function serve(checker: TokenChecker): Promise<string> {
+  running = await start(createApp({ checker, logger: collectingLogger() }));
+  return running.baseUrl;
+}
 
-afterAll(async () => {
-  await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+afterEach(async () => {
+  await running?.close();
+  running = undefined;
 });
 
 describe('GET /api/health', () => {
-  it('responds with status ok and no framework fingerprint', async () => {
-    const response = await fetch(`${baseUrl}/api/health`);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'ok' });
-    expect(response.headers.get('x-powered-by')).toBeNull();
+  it('responds with status ok, the limited-mode flag and no framework fingerprint', async () => {
+    const base = await serve({ limitedMode: false, check: vi.fn<TokenChecker['check']>() });
+    const answer = await getJson(`${base}/api/health`);
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({ status: 'ok', limitedMode: false });
+    expect(answer.headers.get('x-powered-by')).toBeNull();
+    expect(answer.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('reports limited mode when the CoinGecko client has no key', async () => {
+    const base = await serve(tokenChecker(new CoinGeckoClient({ apiKey: '' }), null));
+    const answer = await getJson(`${base}/api/health`);
+    expect(answer.body).toEqual({ status: 'ok', limitedMode: true });
   });
 });

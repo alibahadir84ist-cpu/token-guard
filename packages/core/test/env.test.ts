@@ -2,7 +2,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createClientFromEnv, createSolanaRpcFromEnv, findRepoRoot, loadRootEnv } from '../src/env';
+import {
+  createClientFromEnv,
+  createSolanaRpcFromEnv,
+  findRepoRoot,
+  keylessReason,
+  limitedModeForced,
+  loadRootEnv,
+  rateLimitFromEnv,
+} from '../src/env';
+import { KEYLESS_RATE_LIMIT_PER_MINUTE } from '../src/coingecko/client';
+import { RISK_CONFIG } from '../src/risk/config';
 import { SolanaRpcClient } from '../src/solana/rpc';
 
 const tempDirs: string[] = [];
@@ -43,6 +53,40 @@ describe('env loading', () => {
   it('builds a keyless client when the key is empty and a pro client when it is set', () => {
     expect(createClientFromEnv({ COINGECKO_API_KEY: '' }).mode).toBe('keyless');
     expect(createClientFromEnv({ COINGECKO_API_KEY: 'CG-test-not-a-real-key' }).mode).toBe('pro');
+  });
+});
+
+describe('CoinGecko request budget and limited mode from env', () => {
+  const KEY = { COINGECKO_API_KEY: 'CG-test-not-a-real-key-0000' };
+
+  it('takes the request budget from the config for the client mode when the env does not set one', () => {
+    expect(createClientFromEnv(KEY).rateLimitPerMinute).toBe(RISK_CONFIG.coingecko.rateLimitPerMinute.pro);
+    expect(createClientFromEnv(KEY).rateLimitPerMinute).toBe(400);
+    // Keyless: the config's 30, capped to the measured public pace.
+    expect(createClientFromEnv({}).rateLimitPerMinute).toBe(KEYLESS_RATE_LIMIT_PER_MINUTE);
+  });
+
+  it('lets COINGECKO_RATE_LIMIT_PER_MIN set the budget, and ignores a value that is not a whole number of at least 1', () => {
+    expect(createClientFromEnv({ ...KEY, COINGECKO_RATE_LIMIT_PER_MIN: ' 120 ' }).rateLimitPerMinute).toBe(120);
+    for (const value of ['', '  ', 'abc', '0', '-5', '2.5']) {
+      expect(rateLimitFromEnv({ COINGECKO_RATE_LIMIT_PER_MIN: value }), value).toBeUndefined();
+      expect(createClientFromEnv({ ...KEY, COINGECKO_RATE_LIMIT_PER_MIN: value }).rateLimitPerMinute, value).toBe(400);
+    }
+    // Even a set budget cannot raise the keyless pace.
+    expect(createClientFromEnv({ COINGECKO_RATE_LIMIT_PER_MIN: '120' }).rateLimitPerMinute).toBe(KEYLESS_RATE_LIMIT_PER_MINUTE);
+  });
+
+  it('runs keyless when FORCE_LIMITED_MODE is set, even with a key, and says why', () => {
+    for (const value of ['1', 'true', 'TRUE', ' yes ']) {
+      const env = { ...KEY, FORCE_LIMITED_MODE: value };
+      expect(limitedModeForced(env), value).toBe(true);
+      expect(createClientFromEnv(env).mode, value).toBe('keyless');
+      expect(keylessReason(env)).toBe('FORCE_LIMITED_MODE is set');
+    }
+    for (const value of ['', '0', 'false', 'no']) {
+      expect(createClientFromEnv({ ...KEY, FORCE_LIMITED_MODE: value }).mode, value).toBe('pro');
+    }
+    expect(keylessReason({})).toBe('COINGECKO_API_KEY is not set');
   });
 });
 

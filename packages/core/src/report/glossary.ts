@@ -11,6 +11,12 @@ export type ReportLanguage = 'tr' | 'en';
 
 export const REPORT_LANGUAGES: readonly ReportLanguage[] = ['tr', 'en'];
 
+/** The not-investment-advice line under every report; the web page shows it under its form too. */
+export const DISCLAIMER_TEXT: Readonly<Record<ReportLanguage, string>> = {
+  tr: 'Bu bir güvenlik aracıdır, yatırım tavsiyesi değildir.',
+  en: 'This is a security tool, not investment advice.',
+};
+
 /**
  * "Exit liquidity": `short` is the one-sentence meaning shown in the summary, `explain` the full
  * definition shown in the details.
@@ -40,8 +46,9 @@ export const EXIT_LIQUIDITY_TEXT: Readonly<
 export const FLOOR_REASON_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<FloorReason, string>>>> = {
   tr: {
     LIQUIDITY_PULLED: 'likidite çekilmiş',
+    NO_POOLS: "bilinen DEX'lerde işlem havuzu bulunamadı",
     NO_TRUSTED_EXIT: 'güvenilir çıkış yok',
-    NO_ACTIVE_EXIT: 'güvenilir havuzlarında 24 saattir işlem yok',
+    NO_ACTIVE_EXIT: 'son 24 saatte hiç işlem yok',
     LOW_EXIT_LIQUIDITY: 'çıkış likiditesi çok düşük',
     OPEN_MINT_AUTHORITY: 'yeni token basma yetkisi açık',
     OPEN_FREEZE_AUTHORITY: 'dondurma yetkisi açık',
@@ -49,8 +56,9 @@ export const FLOOR_REASON_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<
   },
   en: {
     LIQUIDITY_PULLED: 'liquidity pulled',
+    NO_POOLS: 'no trading pools found on known DEXes',
     NO_TRUSTED_EXIT: 'no trusted exit',
-    NO_ACTIVE_EXIT: 'no trades in its trusted pools for 24 hours',
+    NO_ACTIVE_EXIT: 'no trades in the last 24 hours',
     LOW_EXIT_LIQUIDITY: 'very low exit liquidity',
     OPEN_MINT_AUTHORITY: 'new tokens can still be created',
     OPEN_FREEZE_AUTHORITY: 'tokens can still be frozen',
@@ -137,6 +145,8 @@ export interface RuleWording {
     referencePool: (name: string) => string;
     lowerBoundScan: (pools: string) => string;
     lowerBoundPartial: (pools: string) => string;
+    /** CoinGecko lists no trading pool for the token at all. */
+    noPools: string;
     noTrustedPair: (trustedQuotes: string) => string;
     /** Trusted-pair pools exist, but none was traded in the last 24 hours. */
     noActivePair: (trustedQuotes: string) => string;
@@ -170,6 +180,7 @@ export interface RuleWording {
 /** Summary wording: one plain sentence per risk, with its figure and without technical terms. */
 export interface SummaryRuleWording {
   exitLiquidity: (amount: string, atLeast: boolean, meaning: string) => string;
+  noPools: string;
   noTrustedExit: string;
   noActiveExit: string;
   poolAge: (age: string) => string;
@@ -188,8 +199,10 @@ export interface SummaryRuleWording {
 export interface ReportWording {
   title: (token: string) => string;
   addressLabel: string;
-  /** Used when the token has neither a name nor a symbol. */
+  /** Used in sentences when the token has neither a name nor a symbol. */
   thisToken: string;
+  /** Used in the title when the token has neither a name nor a symbol: the address is never shown as a name. */
+  unknownToken: string;
   verdict: (parts: {
     token: string;
     band: string;
@@ -209,6 +222,11 @@ export interface ReportWording {
     adviceHeading: string;
     /** Safety guidance by band, never investment advice and never "safe". */
     advice: Readonly<Record<RiskBand | 'unknown', string>>;
+    /**
+     * Guidance for the strongest floor reason, used instead of the band's: what the reason means
+     * for someone about to buy, in one short factual sentence.
+     */
+    floorAdvice: Readonly<Record<FloorReason, string>>;
   };
   /** Plain names of what a rule looks at, for the summary's missing-data line. */
   topic: Readonly<Record<RuleId, string>>;
@@ -254,6 +272,7 @@ const TR: ReportWording = {
   title: (token) => `Token Guard raporu: ${token}`,
   addressLabel: 'Adres',
   thisToken: 'Bu token',
+  unknownToken: 'Bilinmeyen token',
   verdict: ({ token, band, score, upTo, reasons }) =>
     `${token} ${band} olarak değerlendirildi (skor ${score}/100` +
     `${upTo ? `, eksik veriyle üst sınır ${upTo}` : ''})${reasons ? `: ${reasons}` : ''}.`,
@@ -271,6 +290,17 @@ const TR: ReportWording = {
       moderate: 'Orta risk: almadan önce yukarıdaki noktalara bak ve kendi araştırmanı yap.',
       low: "Düşük risk: yine de her token'da olduğu gibi kendi araştırmanı yap.",
       unknown: 'Risk bilinmiyor: veri alınamadığı için bir şey söylenemiyor; daha sonra yeniden dene.',
+    },
+    floorAdvice: {
+      LIQUIDITY_PULLED: 'Likidite çekilmiş: alırsan büyük ihtimalle satamazsın.',
+      NO_POOLS: 'İşlem havuzu bulunamadı: alırsan satabileceğin bir yer olmayabilir.',
+      NO_TRUSTED_EXIT:
+        "SOL ya da USDC karşılığında işlem gören bir havuzu yok: alırsan onu yalnızca başka token'larla takas edebilirsin.",
+      NO_ACTIVE_EXIT: 'Son 24 saatte hiç işlem yok: alırsan satacak kimseyi bulamayabilirsin.',
+      LOW_EXIT_LIQUIDITY: 'Havuzlarında çok az para var: küçük bir satış bile fiyatı sert düşürebilir.',
+      OPEN_MINT_AUTHORITY: 'Hâlâ yeni token basılabilir: alırsan payın her an sulandırılabilir.',
+      OPEN_FREEZE_AUTHORITY: "Token'lar hâlâ dondurulabilir: alırsan token'ların kilitlenip satılamaz hâle gelebilir.",
+      VERY_NEW_TOKEN: 'Bu token çok yeni: değerlendirmek için henüz yeterli işlem geçmişi yok.',
     },
   },
   topic: {
@@ -319,7 +349,7 @@ const TR: ReportWording = {
   thresholdCompare: { below: (value) => `${value} altı`, atLeast: (value) => `${value} ve üzeri` },
   floorNote: (reason, minScore) => `(${reason}: skor en az ${minScore})`,
   dataTime: (time) => `Veri zamanı: ${time}`,
-  disclaimer: 'Bu bir güvenlik aracıdır, yatırım tavsiyesi değildir.',
+  disclaimer: DISCLAIMER_TEXT.tr,
   lessThanOneDollar: '1 dolardan az',
   units: {
     ratio: (value) => `${value} kat`,
@@ -350,6 +380,8 @@ const TR: ReportWording = {
         `alt sınırdır.`,
       lowerBoundPartial: (pools) =>
         `Verisi gelmeyen havuz sayısı: ${pools}; bu yüzden değer bir alt sınırdır.`,
+      noPools:
+        "CoinGecko, izlediği DEX'lerde bu token için hiçbir işlem havuzu listelemiyor; token'ı satabileceğin bir yer görünmüyor.",
       noTrustedPair: (trustedQuotes) =>
         `Hiçbir havuz güvenilir bir token'la (${trustedQuotes}) eşleşmemiş; token'ı bunlardan birine ` +
         `satma yolu görünmüyor.`,
@@ -418,6 +450,7 @@ const TR: ReportWording = {
   summaryRules: {
     exitLiquidity: (amount, atLeast, meaning) =>
       `Çıkış likiditesi: ${atLeast ? 'en az ' : ''}${amount} (${meaning})`,
+    noPools: "Bu token için bilinen DEX'lerde işlem havuzu bulunamadı",
     noTrustedExit: "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin bir havuz bulunamadı",
     noActiveExit:
       "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin havuzlarda son 24 saatte hiç işlem olmamış",
@@ -442,6 +475,7 @@ const EN: ReportWording = {
   title: (token) => `Token Guard report: ${token}`,
   addressLabel: 'Address',
   thisToken: 'This token',
+  unknownToken: 'Unknown token',
   verdict: ({ token, band, score, upTo, reasons }) =>
     `${token} is rated ${band} (score ${score}/100` +
     `${upTo ? `, up to ${upTo} with the missing data` : ''})${reasons ? `: ${reasons}` : ''}.`,
@@ -459,6 +493,16 @@ const EN: ReportWording = {
       moderate: 'Moderate risk: look at the points above and do your own research before you buy.',
       low: 'Low risk: still do your own research, as with any token.',
       unknown: 'Risk unknown: no data could be fetched, so nothing can be said yet; try again later.',
+    },
+    floorAdvice: {
+      LIQUIDITY_PULLED: "Liquidity has been pulled: if you buy, you most likely won't be able to sell.",
+      NO_POOLS: 'No trading pools were found: if you buy, there may be nowhere to sell it.',
+      NO_TRUSTED_EXIT: 'No pool trades it for SOL or USDC: if you buy, you can only swap it for other tokens.',
+      NO_ACTIVE_EXIT: 'No trades in the last 24 hours: if you buy, you may find no one to sell to.',
+      LOW_EXIT_LIQUIDITY: 'There is very little money in its pools: even a small sale can push the price down sharply.',
+      OPEN_MINT_AUTHORITY: 'New tokens can still be created: if you buy, your share can be diluted at any time.',
+      OPEN_FREEZE_AUTHORITY: 'Tokens can still be frozen: if you buy, your tokens could be locked so that you cannot sell.',
+      VERY_NEW_TOKEN: 'This token is very new: there is not enough trading history yet to judge it.',
     },
   },
   topic: {
@@ -506,7 +550,7 @@ const EN: ReportWording = {
   thresholdCompare: { below: (value) => `below ${value}`, atLeast: (value) => `${value} or more` },
   floorNote: (reason, minScore) => `(${reason}: score at least ${minScore})`,
   dataTime: (time) => `Data time: ${time}`,
-  disclaimer: 'This is a security tool, not investment advice.',
+  disclaimer: DISCLAIMER_TEXT.en,
   lessThanOneDollar: 'less than $1',
   units: {
     ratio: (value) => `${value}×`,
@@ -534,6 +578,7 @@ const EN: ReportWording = {
       referencePool: (name) => `Largest exit pool: ${name}.`,
       lowerBoundScan: (pools) => `Pools scanned: ${pools}; more pools with trades are listed, so this is a lower bound.`,
       lowerBoundPartial: (pools) => `Pools without data: ${pools}, so this is a lower bound.`,
+      noPools: 'CoinGecko lists no trading pool for this token on the DEXes it tracks, so there is nowhere to sell it.',
       noTrustedPair: (trustedQuotes) =>
         `No pool pairs it with a trusted token (${trustedQuotes}); there is no visible way to sell it ` +
         `for one of them.`,
@@ -595,6 +640,7 @@ const EN: ReportWording = {
   summaryRules: {
     exitLiquidity: (amount, atLeast, meaning) =>
       `Exit liquidity: ${atLeast ? 'at least ' : ''}${amount} (${meaning})`,
+    noPools: 'No trading pools found for this token on known DEXes',
     noTrustedExit: 'No pool was found where you could sell the token for a trusted token such as SOL or USDC',
     noActiveExit:
       'There were no trades in the last 24 hours in the pools where you could sell the token for a trusted token such as SOL or USDC',

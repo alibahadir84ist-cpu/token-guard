@@ -29,6 +29,8 @@ export interface StepTable {
 export type FloorReason =
   /** Exit liquidity is practically gone although active trusted-pair pools exist ("liquidity pulled"). */
   | 'LIQUIDITY_PULLED'
+  /** CoinGecko lists no trading pool for the token at all, so there is nowhere to sell it. */
+  | 'NO_POOLS'
   /** No pool is paired with a trusted quote token at all, so there is no exit to measure. */
   | 'NO_TRUSTED_EXIT'
   /** Trusted-pair pools exist, but none was traded in the last 24 hours, so none counts as an exit. */
@@ -41,6 +43,12 @@ export type FloorReason =
 /** When a rule's level reaches `minLevel`, the final score is at least `minScore`. */
 export interface ScoreFloor {
   readonly minLevel: number;
+  readonly minScore: number;
+  readonly reason: FloorReason;
+}
+
+/** A floor set by a situation rather than by a measured value. */
+export interface FixedFloor {
   readonly minScore: number;
   readonly reason: FloorReason;
 }
@@ -73,6 +81,17 @@ export interface RiskConfig {
   readonly bands: ReadonlyArray<{ readonly band: RiskBand; readonly minScore: number }>;
   /** Upper bound for the weight of any extra signal (enforced by tests). */
   readonly maxExtraWeight: number;
+  /** The CoinGecko client: its request budget and cache time. Neither changes a score. */
+  readonly coingecko: {
+    /**
+     * Requests per minute by client mode, unless COINGECKO_RATE_LIMIT_PER_MIN is set. Keyless requests
+     * are capped further to the measured public per-IP pace (KEYLESS_RATE_LIMIT_PER_MINUTE in
+     * coingecko/client.ts).
+     */
+    readonly rateLimitPerMinute: Readonly<Record<ClientMode, number>>;
+    /** An identical request is answered from the cache for this long. */
+    readonly cacheTtlSeconds: number;
+  };
   /** What the short report summary shows; the details always show every finding. */
   readonly summary: {
     /** Below this confidence the summary says that some data is missing. */
@@ -122,11 +141,20 @@ export interface RiskConfig {
   readonly rules: {
     readonly exitLiquidity: RuleSettings & {
       readonly table: StepTable;
+      /** Floors by the measured exit liquidity: a pulled or a thin exit. */
       readonly exitFloors: ValueFloors;
-      /** Reason shown instead of the matched step's when no trusted-pair pool exists at all. */
-      readonly noTrustedPairReason: FloorReason;
-      /** Reason shown instead of the matched step's when every trusted-pair pool is inactive. */
-      readonly noActivePairReason: FloorReason;
+      /**
+       * Floors for an exit that is missing rather than pulled. Exit liquidity is 0 in each case; the
+       * floor here replaces the exitFloors step that 0 matches, which stays for pulled liquidity.
+       */
+      readonly missingExitFloors: {
+        /** CoinGecko lists no trading pool for the token: an empty list, or 404 for a known token. */
+        readonly noPools: FixedFloor;
+        /** Pools exist, but none is paired with a trusted quote token. */
+        readonly noTrustedPair: FixedFloor;
+        /** Trusted-pair pools exist, but none was traded in the last 24 hours. */
+        readonly noActivePair: FixedFloor;
+      };
     };
     readonly poolAge: RuleSettings & { readonly table: StepTable; readonly ageFloors: ValueFloors };
     readonly mintAuthority: RuleSettings & { readonly openLevel: number };
@@ -157,7 +185,7 @@ export interface RiskConfig {
 }
 
 export const RISK_CONFIG: RiskConfig = {
-  version: '2026-12-05.5',
+  version: '2026-12-05.6',
   bands: [
     { band: 'critical', minScore: 75 },
     { band: 'high', minScore: 50 },
@@ -165,6 +193,12 @@ export const RISK_CONFIG: RiskConfig = {
     { band: 'low', minScore: 0 },
   ],
   maxExtraWeight: 3,
+  coingecko: {
+    // Pro: the hackathon key is on the Analyst plan (500 calls a minute, 500,000 a month); 400 leaves
+    // headroom. Keyless: 30, which the client caps further to the measured public pace (4 a minute).
+    rateLimitPerMinute: { pro: 400, keyless: 30 },
+    cacheTtlSeconds: 60,
+  },
   summary: {
     minConfidence: 0.8,
     // GeckoTerminal's own scores and the volume/liquidity ratio need background to read.
@@ -234,8 +268,13 @@ export const RISK_CONFIG: RiskConfig = {
           { below: 10_000, minScore: 50, reason: 'LOW_EXIT_LIQUIDITY' },
         ],
       },
-      noTrustedPairReason: 'NO_TRUSTED_EXIT',
-      noActivePairReason: 'NO_ACTIVE_EXIT',
+      // An exit that never existed or sits idle is not a pull: at least 60, the high band. The 80 of
+      // the critical band stays for pulled liquidity alone.
+      missingExitFloors: {
+        noPools: { minScore: 60, reason: 'NO_POOLS' },
+        noTrustedPair: { minScore: 60, reason: 'NO_TRUSTED_EXIT' },
+        noActivePair: { minScore: 60, reason: 'NO_ACTIVE_EXIT' },
+      },
     },
     // Age of the oldest pool_created_at among all scanned pools.
     poolAge: {

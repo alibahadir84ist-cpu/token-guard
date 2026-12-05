@@ -15,6 +15,7 @@ import {
   createClientFromEnv,
   createSolanaRpcFromEnv,
   fetchRawTokenSnapshot,
+  keylessReason,
   loadRootEnv,
   type Finding,
   type Note,
@@ -37,7 +38,7 @@ async function main(): Promise<void> {
     console.warn(
       [
         '',
-        '!! LIMITED MODE: COINGECKO_API_KEY is not set. Using the keyless public API (DEV ONLY).',
+        `!! LIMITED MODE: ${keylessReason()}. Using the keyless public API (DEV ONLY).`,
         '!! Top holders and token trades are unavailable; their rules are reported as unknown.',
         `!! Requests are paced to ${client.rateLimitPerMinute}/min (public per-IP limit): a scan takes minutes.`,
         '',

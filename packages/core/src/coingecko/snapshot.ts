@@ -124,6 +124,11 @@ export interface SnapshotOptions {
    * such an authority stays unknown.
    */
   solanaRpc?: SolanaRpcClient | null;
+  /**
+   * The mint account when the caller has already read it (checkToken does, to tell a token from any
+   * other account). It stands in for the RPC read, so the account is read once per check.
+   */
+  mintAccount?: MintAccount;
 }
 
 /** CoinGecko token info states each authority as "yes" or "no"; anything else counts as empty. */
@@ -203,7 +208,7 @@ export async function fetchRawTokenSnapshot(
 
   const [poolComposition, authorityData] = await Promise.all([
     fetchPoolComposition(client, topPools, trimmed, trustedQuoteMints, inactiveMaxVolumeUsd),
-    fetchAuthorityData(client, options.solanaRpc ?? null, tokenInfo, trimmed),
+    fetchAuthorityData(client, options.solanaRpc ?? null, options.mintAccount ?? null, tokenInfo, trimmed),
   ]);
 
   return {
@@ -222,10 +227,11 @@ export async function fetchRawTokenSnapshot(
 async function fetchAuthorityData(
   client: CoinGeckoClient,
   rpc: SolanaRpcClient | null,
+  alreadyRead: MintAccount | null,
   tokenInfo: SectionResult<TokenInfoResponse>,
   address: string,
 ): Promise<Pick<RawTokenSnapshot['sections'], 'mintAccount' | 'coinData'>> {
-  const mintAccount = await fetchMintAccount(rpc, tokenInfo, address);
+  const mintAccount = await fetchMintAccount(rpc, alreadyRead, tokenInfo, address);
   const coinData = await fetchCoinData(client, tokenInfo, mintAccount);
   return { mintAccount, coinData };
 }
@@ -237,9 +243,13 @@ const RPC_ERROR_REASON: Readonly<Record<SolanaRpcErrorKind, UnavailableReason>> 
   error: 'error',
 };
 
-/** One getAccountInfo call covers both authorities; it is made only when CoinGecko left one empty. */
+/**
+ * One getAccountInfo call covers both authorities; the account is used only when CoinGecko left one
+ * empty, and read only if the caller has not read it already.
+ */
 async function fetchMintAccount(
   rpc: SolanaRpcClient | null,
+  alreadyRead: MintAccount | null,
   tokenInfo: SectionResult<TokenInfoResponse>,
   address: string,
 ): Promise<SectionResult<MintAccount>> {
@@ -259,6 +269,7 @@ async function fetchMintAccount(
   ) {
     return skip('Not needed: CoinGecko gave both authorities');
   }
+  if (alreadyRead) return { status: 'ok', endpointId: MINT_ACCOUNT_SOURCE_ID, path, data: alreadyRead };
   if (!rpc) return skip('SOLANA_RPC_URL is not set');
   try {
     return { status: 'ok', endpointId: MINT_ACCOUNT_SOURCE_ID, path, data: await rpc.getMintAccount(address) };

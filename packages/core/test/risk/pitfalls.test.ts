@@ -263,8 +263,10 @@ describe('pitfall: inflated pool reserves (wash-traded pairs) -> exit liquidity'
       level: 1,
       measured: expect.objectContaining({ exitLiquidityUsd: 0, trustedPairPools: 0 }),
     });
-    // Same floor as a pulled pool (exit below 1,000 $), but the reason says what was observed.
-    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 80, reason: 'NO_TRUSTED_EXIT' });
+    // Not a pull: the missing-exit floor (high band), with the reason that says what was observed.
+    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 60, reason: 'NO_TRUSTED_EXIT' });
+    expect(result.floorsApplied.map((floor) => floor.reason)).not.toContain('LIQUIDITY_PULLED');
+    expect(result.band).toBe('high');
   });
 
   it('treats a failed composition lookup as unknown, never falling back to reserve_in_usd', () => {
@@ -302,6 +304,59 @@ describe('pitfall: inflated pool reserves (wash-traded pairs) -> exit liquidity'
     const result = assess(poolSections([{ address: 'P', side: 'quote', buys: 10, sells: 90 }]));
     expect(findingOf(result, 'sellPressurePools').measured).toMatchObject({ buys: 10, sells: 90 });
     expect(findingOf(result, 'priceChange24h').measured).toMatchObject({ priceChangePercent: 2 });
+  });
+});
+
+describe('pitfall: CoinGecko answers 404 for an address it lists no pool for -> "no pools" only for a known token', () => {
+  // Measured on 2026-12-05: for an address CoinGecko does not list, every onchain endpoint answers 404,
+  // the token pools endpoint included. A real mint without a pool and a wallet address look the same.
+  const NO_POOLS_FLOOR = { ruleId: 'exitLiquidity', minScore: 60, reason: 'NO_POOLS' };
+  const noPoolList = (reason: 'not_found' | 'rate_limited' = 'not_found') => ({
+    topPools: unavailable<never>('top-pools-by-token', reason),
+    poolComposition: unavailable<never>('pools-multi', 'skipped'),
+  });
+  const unlisted = {
+    tokenInfo: unavailable<never>('token-info', 'not_found'),
+    tokenData: unavailable<never>('token-data', 'not_found'),
+  };
+
+  it('rates an empty pool list high risk: nowhere to sell, so exit liquidity is 0', () => {
+    const result = assess(poolSections([]));
+    expect(findingOf(result, 'exitLiquidity')).toMatchObject({
+      status: 'risk',
+      level: 1,
+      measured: { exitLiquidityUsd: 0, poolsScanned: 0, trustedPairPools: 0 },
+    });
+    expect(result.floorsApplied).toContainEqual(NO_POOLS_FLOOR);
+    expect(result.band).toBe('high');
+  });
+
+  it('reads a 404 from the token pools endpoint as no pools when CoinGecko knows the token', () => {
+    const result = assess(noPoolList());
+    expect(result.floorsApplied).toContainEqual(NO_POOLS_FLOOR);
+    expect(result.band).toBe('high');
+  });
+
+  it('reads it the same way when only the mint account (Solana RPC) shows that the address is a token', () => {
+    const result = assess({ ...unlisted, ...noPoolList(), mintAccount: mintAccount() });
+    expect(result.floorsApplied).toContainEqual(NO_POOLS_FLOOR);
+    expect(result.band).toBe('high');
+  });
+
+  it('keeps a 404 unknown when nothing shows that the address is a token: it may be a wallet', () => {
+    const result = assess({
+      ...unlisted,
+      ...noPoolList(),
+      mintAccount: unavailable<never>('solana-rpc-mint-account', 'skipped'),
+    });
+    expect(findingOf(result, 'exitLiquidity')).toMatchObject({ status: 'unknown', unknownReason: 'not_found' });
+    expect(result.floorsApplied.map((floor) => floor.reason)).not.toContain('NO_POOLS');
+  });
+
+  it('never reads another failure of the pool list as no pools', () => {
+    const result = assess(noPoolList('rate_limited'));
+    expect(findingOf(result, 'exitLiquidity')).toMatchObject({ status: 'unknown', unknownReason: 'rate_limited' });
+    expect(result.floorsApplied.map((floor) => floor.reason)).not.toContain('NO_POOLS');
   });
 });
 
@@ -353,14 +408,16 @@ describe('pitfall: dead pools with stale or one-sided reserves (no 24h volume) -
       level: 1,
       measured: expect.objectContaining({ exitLiquidityUsd: 0, trustedPairPools: 1, inactivePairPools: 1 }),
     });
-    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 80, reason: 'NO_ACTIVE_EXIT' });
-    expect(result.score).toBeGreaterThanOrEqual(80);
+    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 60, reason: 'NO_ACTIVE_EXIT' });
+    // An idle exit is high risk; the critical floor (80) stays for pulled liquidity.
+    expect(result.score).toBeGreaterThanOrEqual(60);
+    expect(result.band).toBe('high');
     // Nothing to compare the volume or read the price against: not applicable, never a guess.
     expect(findingOf(result, 'volumeToLiquidity')).toMatchObject({ status: 'unknown', unknownReason: 'not_applicable' });
     expect(findingOf(result, 'priceChange24h')).toMatchObject({ status: 'unknown', unknownReason: 'not_applicable' });
   });
 
-  it('keeps "liquidity pulled" when an active trusted pool exists but is drained', () => {
+  it('keeps "liquidity pulled", and its critical floor, when an active trusted pool exists but is drained', () => {
     const result = assess(
       poolSections([
         { address: 'DRAINED', exitUsd: '0.5' },

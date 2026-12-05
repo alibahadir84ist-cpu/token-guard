@@ -12,6 +12,7 @@ import {
   createClientFromEnv,
   createSolanaRpcFromEnv,
   fetchRawTokenSnapshot,
+  keylessReason,
   loadRootEnv,
   type JsonApiResource,
   type PoolAttributes,
@@ -36,7 +37,7 @@ async function main(): Promise<void> {
     console.warn(
       [
         '',
-        '!! COINGECKO_API_KEY is not set: using the keyless public GeckoTerminal API (DEV ONLY).',
+        `!! ${keylessReason()}: using the keyless public GeckoTerminal API (DEV ONLY).`,
         '!! Analyst-only sections (top holders, token trades) will be reported as unavailable.',
         '!! Add your key to the .env file at the repo root to use the pro API.',
         '',

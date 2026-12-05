@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ENDPOINTS } from '../../src/coingecko/endpoints';
 import {
   BAND_TEXT,
+  DISCLAIMER_TEXT,
   EXIT_LIQUIDITY_TEXT,
   REPORT_LANGUAGES,
   REPORT_TEXT,
@@ -61,6 +62,9 @@ const nothingKnown = () =>
     tokenTrades: unavailable('token-trades'),
   });
 
+/** CoinGecko lists no pool for the token: nowhere to sell it. */
+const withoutPools = () => assess(poolSections([]));
+
 const HOLDER = '3sNBr7kMccME5D55xNgsmYpZnzPgP2g12CixAajXypn6';
 
 /** CoinGecko left both authorities empty; the mint account shows freezing still possible. */
@@ -70,7 +74,15 @@ const fromRpc = () =>
     mintAccount: mintAccount({ freezeAuthority: HOLDER }),
   });
 
-const samples = () => [healthy(), drained(), keyless(), nothingKnown(), assess(riskySections()), fromRpc()];
+const samples = () => [
+  healthy(),
+  drained(),
+  keyless(),
+  nothingKnown(),
+  assess(riskySections()),
+  fromRpc(),
+  withoutPools(),
+];
 
 /** The healthy token with some rules set to a risk level, scored again with the engine's own scorer. */
 function withLevels(levels: Partial<Record<RuleId, number>>): RiskAssessment {
@@ -114,6 +126,12 @@ describe('report: lines every report carries', () => {
           pick(language, 'Bu bir güvenlik aracıdır, yatırım tavsiyesi değildir.', 'This is a security tool, not investment advice.'),
         );
       }
+    }
+  });
+
+  it.each(REPORT_LANGUAGES)('takes the disclaimer from the one shared wording the web page uses too (%s)', (language) => {
+    for (const assessment of samples()) {
+      expect(buildReport(assessment, language).disclaimer).toBe(DISCLAIMER_TEXT[language]);
     }
   });
 
@@ -198,6 +216,41 @@ describe('summary: verdict', () => {
     expect(raised.summary.verdict).toContain(pick(language, 'eksik veriyle üst sınır 75', 'up to 75 with the missing data'));
     const sameBand = buildReport({ ...base, score: 62, band: 'high', range: { min: 50, max: 71 } }, language);
     expect(sameBand.summary.verdict).not.toContain('71');
+  });
+
+  it.each(REPORT_LANGUAGES)('names a token without any pool by what was observed (%s)', (language) => {
+    const report = buildReport(withoutPools(), language);
+    expectOneSentence(report.summary.verdict);
+    expect(report.summary.verdict).toContain(
+      pick(language, "yüksek risk olarak değerlendirildi (skor 60/100", 'is rated high risk (score 60/100'),
+    );
+    expect(report.summary.verdict).toContain(
+      pick(language, "bilinen DEX'lerde işlem havuzu bulunamadı", 'no trading pools found on known DEXes'),
+    );
+    expect(report.summary.risks[0]?.text).toBe(
+      pick(language, "Bu token için bilinen DEX'lerde işlem havuzu bulunamadı.", 'No trading pools found for this token on known DEXes.'),
+    );
+    expect(report.summary.advice.text).toBe(REPORT_TEXT[language].summary.floorAdvice.NO_POOLS);
+    expect(itemOf(report, 'exitLiquidity')?.details[0]).toBe(REPORT_TEXT[language].rules.exitLiquidity.noPools);
+  });
+
+  it.each(REPORT_LANGUAGES)('says "no trades in the last 24 hours" when every trusted pool is idle (%s)', (language) => {
+    const idle = assess(poolSections([{ address: 'DEAD', volume: '0', exitUsd: '900000' }]));
+    expect(buildReport(idle, language).summary.verdict).toContain(
+      pick(language, 'yüksek risk olarak değerlendirildi', 'is rated high risk'),
+    );
+    expect(buildReport(idle, language).summary.verdict).toContain(
+      pick(language, 'son 24 saatte hiç işlem yok', 'no trades in the last 24 hours'),
+    );
+  });
+
+  it.each(REPORT_LANGUAGES)('titles a token without a name or symbol "Unknown token", never by its address (%s)', (language) => {
+    const unnamed = buildReport(nothingKnown(), language);
+    expect(unnamed.title).toBe(pick(language, 'Token Guard raporu: Bilinmeyen token', 'Token Guard report: Unknown token'));
+    expect(unnamed.title).not.toContain(unnamed.address);
+    expect(buildReport(healthy(), language).title).toBe(
+      pick(language, 'Token Guard raporu: Test Token (TST)', 'Token Guard report: Test Token (TST)'),
+    );
   });
 
   it.each(REPORT_LANGUAGES)('says the risk is unknown when no rule had data, and lists nothing (%s)', (language) => {
@@ -342,6 +395,7 @@ describe('summary: missing data and advice', () => {
 
   it.each(REPORT_LANGUAGES)('gives one line of guidance for every band, and for an unknown risk (%s)', (language) => {
     const base = healthy();
+    expect(base.floorsApplied).toEqual([]);
     const advice = REPORT_TEXT[language].summary.advice;
     for (const { band, minScore } of RISK_CONFIG.bands) {
       const report = buildReport({ ...base, score: minScore, band, range: { min: minScore, max: minScore } }, language);
@@ -349,11 +403,24 @@ describe('summary: missing data and advice', () => {
       expectOneSentence(report.summary.advice.text);
     }
     expect(buildReport(nothingKnown(), language).summary.advice.text).toBe(advice.unknown);
+  });
+
+  it.each(REPORT_LANGUAGES)('says what the strongest floor reason means instead of the band guidance (%s)', (language) => {
+    const { floorAdvice } = REPORT_TEXT[language].summary;
+    const base = healthy();
+    for (const reason of Object.keys(floorAdvice) as Array<keyof typeof floorAdvice>) {
+      const floored = { ...base, score: 60, band: 'high' as const, floorsApplied: [{ ruleId: 'exitLiquidity' as const, minScore: 60, reason }] };
+      const text = buildReport(floored, language).summary.advice.text;
+      expect(text).toBe(floorAdvice[reason]);
+      expectOneSentence(text);
+    }
+    // The drained token has two floors: liquidity pulled (80) comes before very new token (50).
+    expect(drained().floorsApplied.map((floor) => floor.reason)).toEqual(['LIQUIDITY_PULLED', 'VERY_NEW_TOKEN']);
     expect(renderReportText(buildReport(drained(), language))).toContain(
       pick(
         language,
-        "Ne yapmalısın? Çok yüksek risk: bu token'ı almadan önce iki kez düşün.",
-        'What should you do? Very high risk: think twice before buying this token.',
+        'Ne yapmalısın? Likidite çekilmiş: alırsan büyük ihtimalle satamazsın.',
+        "What should you do? Liquidity has been pulled: if you buy, you most likely won't be able to sell.",
       ),
     );
   });
@@ -405,6 +472,23 @@ describe('sell pressure', () => {
     expect(line?.text).toBe(
       pick(language, 'Son işlemler: bilinmiyor (API anahtarı gerekiyor).', 'Recent trades: unknown (needs an API key).'),
     );
+  });
+});
+
+describe('details: section headings', () => {
+  it.each(REPORT_LANGUAGES)('carries the headings of its item lists, so every view words them the same (%s)', (language) => {
+    const { headings } = REPORT_TEXT[language];
+    const report = buildReport(drained(), language);
+    expect(report.details.sectionHeadings).toEqual({
+      unknowns: headings.unknowns,
+      risks: headings.risksFound,
+      sellPressure: headings.sellPressure,
+      info: headings.info,
+      otherChecks: headings.otherChecks,
+    });
+    const full = renderReportText(report, { details: true }).split('\n');
+    expect(full).toContain(`${report.details.sectionHeadings.risks}:`);
+    expect(full).toContain(`${report.details.sectionHeadings.sellPressure}:`);
   });
 });
 
@@ -535,7 +619,7 @@ describe('demo recordings (fixtures/demo): NIGHT before and after its liquidity 
       'Midnight (NIGHT) çok yüksek risk olarak değerlendirildi (skor 80/100): likidite çekilmiş ve çok yeni token.',
     );
     expect(summary.limitedMode).toBe(REPORT_TEXT.tr.summary.limitedMode);
-    expect(summary.advice.text).toBe(REPORT_TEXT.tr.summary.advice.critical);
+    expect(summary.advice.text).toBe('Likidite çekilmiş: alırsan büyük ihtimalle satamazsın.');
   });
 
   it('13:33, pro mode: the exit liquidity is gone', () => {
