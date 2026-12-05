@@ -1,6 +1,6 @@
 import type { ClientMode } from '../coingecko/client';
 import type { UnavailableReason } from '../coingecko/snapshot';
-import type { FloorReason, RiskBand, RiskConfig } from './config';
+import type { FloorReason, RiskBand, RiskConfig, ThresholdUnit } from './config';
 
 export type RuleId = keyof RiskConfig['rules'];
 
@@ -46,6 +46,14 @@ export interface Note {
   params?: Record<string, NoteParam>;
 }
 
+/** The configured step that set a rule's level, so a report can word the threshold in its own language. */
+export interface ThresholdStep {
+  compare: 'below' | 'atLeast';
+  threshold: number;
+  unit: ThresholdUnit;
+  level: number;
+}
+
 /** Where a figure came from: endpoint, request path and the response fields that were read. */
 export interface SourceRef {
   endpointId: string;
@@ -66,6 +74,8 @@ export interface Finding {
   measured: Record<string, NoteScalar>;
   /** The configured threshold that set the level, e.g. "below 10000 usd -> 1"; null when none matched. */
   threshold: string | null;
+  /** The same matched step, structured; null when none matched. */
+  step: ThresholdStep | null;
   /**
    * Score floor this rule can impose: the matched one when triggered, otherwise the strongest one
    * configured (an unknown rule's floor lifts the top of the range).

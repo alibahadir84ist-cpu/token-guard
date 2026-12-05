@@ -11,6 +11,7 @@ import {
   daysAgo,
   hoursAgo,
   poolSections,
+  riskySections,
   snapshot,
   tokenInfo,
   unavailable,
@@ -295,5 +296,32 @@ describe('score, uncertainty and limited mode', () => {
       configVersion: RISK_CONFIG.version,
       limitedMode: { active: false },
     });
+  });
+});
+
+describe('matched threshold step (the structured copy reports word in TR/EN)', () => {
+  it('agrees with the threshold label on every finding', () => {
+    const assessments = [assess(), assess(riskySections()), assess(poolSections([{ address: 'P', exitUsd: '0.5' }]))];
+    for (const assessment of assessments) {
+      for (const f of assessment.findings) {
+        if (f.threshold === null) {
+          expect(f.step, f.ruleId).toBeNull();
+          continue;
+        }
+        expect(f.step, f.ruleId).toMatchObject({ level: f.level });
+        const label = f.step && `${f.step.compare} ${f.step.threshold} ${f.step.unit} -> ${f.step.level}`;
+        expect(label, f.ruleId).toBe(f.threshold);
+      }
+    }
+  });
+
+  it('is set by every rule that reads a step table', () => {
+    const withStep = assess(riskySections())
+      .findings.filter((f) => f.step !== null)
+      .map((f) => f.ruleId);
+    const tableRules = Object.keys(RISK_CONFIG.rules).filter(
+      (id) => id !== 'mintAuthority' && id !== 'freezeAuthority',
+    );
+    expect(withStep.sort()).toEqual(tableRules.sort());
   });
 });

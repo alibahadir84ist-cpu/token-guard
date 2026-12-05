@@ -37,10 +37,13 @@ token-guard/
 │  ├─ src/solana/address.ts     # base58 address validation
 │  ├─ src/env.ts                # loads <repo root>/.env, builds the client
 │  ├─ src/attribution.ts        # "Data provided by CoinGecko" + link
-│  ├─ src/report/glossary.ts    # user-facing TR/EN wording (exit liquidity, floor reasons)
+│  ├─ src/report/glossary.ts    # ALL user-facing TR/EN wording (bands, rules, unknown reasons, lines)
+│  ├─ src/report/format.ts      # Intl number/time formats per language; lower bounds rounded down
+│  ├─ src/report/report.ts      # buildReport(assessment, lang) -> TokenReport; renderReportText()
 │  ├─ scripts/fetch-raw.ts      # prints raw CoinGecko data for one token
 │  ├─ scripts/assess.ts         # runs the risk engine on tokens, prints findings + comparison table
-│  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall
+│  ├─ scripts/report.ts         # prints TR/EN reports, live or from saved `assess --json` output
+│  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/
 ├─ apps/api/                    # Express: src/app.ts (createApp), src/server.ts, test/
 └─ apps/web/                    # Vite + React: index.html, src/, test/
 ```
@@ -55,6 +58,8 @@ token-guard/
 | `npm run check` | Sırayla lint, typecheck ve test |
 | `npm run fetch:raw -- <adres> [--json]` | Bir token'ın ham CoinGecko verisini yazdırır |
 | `npm run assess -- <adres...> [--json] [--max-pages=N]` | Risk motorunu çalıştırır: bulgular, kaynaklar, eşikler, karşılaştırma tablosu |
+| `npm run report -- <adres...> [--lang=tr] [--details]` | Türkçe ve İngilizce raporu yazdırır (`--lang` ile tek dil) |
+| `npm run report -- --from=<dosya.json>` | Kayıtlı `assess --json` çıktısından raporu API'ye gitmeden yazdırır |
 | `npm run dev -w @token-guard/api` | API'yi başlatır (port 8787) |
 | `npm run dev -w @token-guard/web` | Web'i başlatır (`/api` isteklerini 8787'ye yönlendirir) |
 
@@ -101,6 +106,21 @@ token-guard/
 - CoinGecko verisi gösterilen **her yerde** kaynak gösterimi olur: "**Data provided by CoinGecko**" + `https://www.coingecko.com` linki ([attribution guide](https://brand.coingecko.com/resources/attribution-guide)).
 - Raporlarda kısa bir uyarı satırı bulunur: bu bir güvenlik aracıdır, **yatırım tavsiyesi değildir**.
 
+### Rapor (`src/report/`)
+- Şablon tabanlıdır ve sadece `RiskAssessment` içindeki rakamları kullanır. Rapor yapısal bir `TokenReport` döndürür; web arayüzü ve ileride eklenecek LLM katmanı bunu kullanır.
+- Raporun bölümleri:
+  - en üstte tek cümlelik karar (bant + skor + tetiklenen tabanların gerekçeleri),
+  - skor satırı (güven, aralık),
+  - sınırlı mod uyarısı (sadece aktifken),
+  - bilinmeyenler,
+  - en fazla 3 risk (önce tetiklenen tabanlar, sonra puan; liste doldurulmaz; sadece destekleyici son işlemler sıralamaya girmez),
+  - satış baskısı bloğu (işlem penceresi her zaman görünür),
+  - bilgi satırları,
+  - kaynak gösterimi ve uyarı satırı.
+- Her maddede kaynak (endpoint + alanlar), kural ve eşleşen eşik bulunur. Eşik, `Finding.step` alanından okuyucunun dilinde yazılır.
+- Kullanıcıya giden bütün metin `glossary.ts` içindedir. Türkçe kalıplarda sayıya ek getirilmez ("Etiket: değer").
+- Alt sınırlar (yaş, dolar, süre) aşağı yuvarlanır. Taşınmayan bir rakam "bilinmiyor" yazılır.
+
 ### Çalışma şekli
 - Küçük ve çalışan adımlarla ilerlenir. Her aşamanın sonunda `npm run check` çalıştırılır, yapılanlar 2-3 cümleyle özetlenir ve **durulur**. Kullanıcı onaylamadan sonraki aşamaya geçilmez.
 - Builder Kit örneklerinden fikir alınabilir, ama kopyalayıp yeniden boyamak yasaktır (jüri bunu reddediyor).
@@ -136,4 +156,5 @@ token-guard/
   - sınırlı mod canlı denendi; anahtarsız istekler ölçülen hıza ayarlandı.
 
   *Onaylandı (2026-12-05).* Sınırlı modun arayüzde gösterilmesi sonraki aşamalarda.
-- [ ] Sonraki aşamalar: rapor üretici (şablon + isteğe bağlı LLM), API rotası, web arayüzü, cüzdan taraması
+- [x] **Aşama 3:** TR/EN rapor modülü (`report/glossary.ts`, `format.ts`, `report.ts`), `report` CLI ve testleri. Bulgular eşleşen eşik adımını yapısal olarak da taşır (`Finding.step`). LLM katmanı henüz yok; isteğe bağlı kalacak. *Kullanıcı onayı bekleniyor.*
+- [ ] Sonraki aşamalar: isteğe bağlı LLM katmanı, API rotası, web arayüzü, cüzdan taraması

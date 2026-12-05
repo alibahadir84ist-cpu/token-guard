@@ -4,13 +4,24 @@
  * so every point of the score can be traced back to a line in this file.
  */
 
+/** Units of configured thresholds; the report generator words each one in the reader's language. */
+export type ThresholdUnit =
+  | 'usd'
+  | 'days'
+  | '%'
+  | 'share'
+  | 'ratio'
+  | 'points'
+  | 'reports'
+  | 'sub-scores';
+
 /** Ordered thresholds; the first step that matches sets the rule's risk level (0 = none, 1 = max). */
 export interface StepTable {
   /** `below`: matches when value < threshold. `atLeast`: matches when value >= threshold. */
   readonly compare: 'below' | 'atLeast';
   readonly steps: ReadonlyArray<{ readonly threshold: number; readonly level: number }>;
   /** Unit of the measured value, shown next to the matched threshold. */
-  readonly unit: string;
+  readonly unit: ThresholdUnit;
 }
 
 /** Why a floor lifted the score; the report generator turns it into TR/EN text. */
@@ -36,7 +47,7 @@ export interface ScoreFloor {
  * the first step whose `below` the value is under applies, with its own reason.
  */
 export interface ValueFloors {
-  readonly unit: string;
+  readonly unit: ThresholdUnit;
   readonly steps: ReadonlyArray<{
     readonly below: number;
     readonly minScore: number;

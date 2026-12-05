@@ -270,6 +270,34 @@ export function healthySections(): RawTokenSnapshot['sections'] {
   };
 }
 
+/** A young token on which every step table matches: each table rule finds some risk. */
+export function riskySections(): Partial<RawTokenSnapshot['sections']> {
+  const sells = Array.from({ length: 20 }, (_, i) =>
+    trade({ direction: 'sell', usd: 100, at: hoursAgo(1 + i / 10) }),
+  );
+  return {
+    ...poolSections([
+      {
+        address: 'P1',
+        name: 'TST / SOL',
+        exitUsd: '45965',
+        createdAt: hoursAgo(5),
+        volume: '1613957',
+        buys: 10,
+        sells: 90,
+        priceChange: '-30',
+        sus: 25,
+      },
+    ]),
+    tokenInfo: tokenInfo({
+      gt_score: 30,
+      gt_score_details: { pool: 10, transaction: 10, creation: 0, info: 50, holders: 50 },
+      holders: { count: 10, distribution_percentage: { top_10: '90' } },
+    }),
+    tokenTrades: trades(sells),
+  };
+}
+
 export function snapshot(
   overrides: Partial<RawTokenSnapshot['sections']> = {},
   mode: ClientMode = 'pro',

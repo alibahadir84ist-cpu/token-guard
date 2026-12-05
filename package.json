@@ -14,7 +14,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "check": "npm run lint && npm run typecheck && npm test",
     "fetch:raw": "npm run fetch:raw -w @token-guard/core --",
-    "assess": "npm run assess -w @token-guard/core --"
+    "assess": "npm run assess -w @token-guard/core --",
+    "report": "npm run report -w @token-guard/core --"
   },
   "engines": {
     "node": ">=22"

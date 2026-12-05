@@ -6,7 +6,7 @@ Solana token'ları için bir güvenlik asistanı. Bir token adresi girilir. Uygu
 
 ## Durum
 
-Risk motoru hazır. Rapor üretici, API rotası, web arayüzü ve cüzdan taraması sırada.
+Risk motoru ve Türkçe/İngilizce rapor üretici hazır. API rotası, web arayüzü ve cüzdan taraması sırada.
 
 ## Çalıştırma
 
@@ -16,7 +16,8 @@ Gereken: Node ≥ 22.
 npm install
 cp .env.example .env        # COINGECKO_API_KEY'i .env içine yazın; .env repoya girmez
 npm run check               # lint + typecheck + test
-npm run assess -- <solana-token-adresi>
+npm run assess -- <solana-token-adresi>   # bulgular ve kaynakları (geliştirici görünümü)
+npm run report -- <solana-token-adresi>   # Türkçe ve İngilizce rapor
 ```
 
 Anahtar olmadan da çalışır. Bu durumda **sınırlı mod** devreye girer ve bu her çıktıda açıkça yazılır.

@@ -25,6 +25,7 @@ import type {
   NoteScalar,
   RuleId,
   SourceRef,
+  ThresholdStep,
   UnknownReason,
 } from './types';
 
@@ -39,17 +40,18 @@ export interface RuleContext {
   issuer: IssuerControl;
 }
 
-/** First matching step of a table, with a readable label of the threshold that matched. */
+/** First matching step of a table: its level, a readable label and the same step structured. */
 export function matchStep(
   value: number,
   table: StepTable,
-): { level: number; label: string } | null {
+): { level: number; label: string; step: ThresholdStep } | null {
   for (const step of table.steps) {
     const hit = table.compare === 'below' ? value < step.threshold : value >= step.threshold;
     if (hit) {
       return {
         level: step.level,
         label: `${table.compare} ${step.threshold} ${table.unit} -> ${step.level}`,
+        step: { compare: table.compare, threshold: step.threshold, unit: table.unit, level: step.level },
       };
     }
   }
@@ -61,6 +63,7 @@ interface Outcome {
   /** Overrides the status derived from the level (used for "info"). */
   info?: boolean;
   threshold?: string | null;
+  step?: ThresholdStep | null;
   measured?: Record<string, NoteScalar>;
   sources?: SourceRef[];
   notes?: Note[];
@@ -93,6 +96,7 @@ function finding(ruleId: RuleId, settings: RuleSettings, outcome: Outcome): Find
     points: level === null ? null : weight * level,
     measured: outcome.measured ?? {},
     threshold: outcome.threshold ?? null,
+    step: outcome.step ?? null,
     floor,
     sources: outcome.sources ?? [],
     notes: outcome.notes ?? [],
@@ -105,9 +109,14 @@ function source(section: SectionResult<unknown>, fields: string[]): SourceRef {
 }
 
 /** Level from a table, or 0 when no step matches (data present, no risk found). */
-function levelFrom(value: number, table: StepTable): { level: number; threshold: string | null } {
-  const step = matchStep(value, table);
-  return step ? { level: step.level, threshold: step.label } : { level: 0, threshold: null };
+function levelFrom(
+  value: number,
+  table: StepTable,
+): { level: number; threshold: string | null; step: ThresholdStep | null } {
+  const match = matchStep(value, table);
+  return match
+    ? { level: match.level, threshold: match.label, step: match.step }
+    : { level: 0, threshold: null, step: null };
 }
 
 function unknown(reason: UnknownReason, sources: SourceRef[], notes: Note[] = []): Outcome {
@@ -212,13 +221,14 @@ function exitLiquidity(ctx: RuleContext): Finding {
   }
   // No pool against a trusted quote token at all is a measurement: there is no exit to count.
   const total = exitLiquidityUsd(counted);
-  const { level, threshold } = levelFrom(total, settings.table);
+  const { level, threshold, step } = levelFrom(total, settings.table);
   let floor = valueFloor(total, settings.exitFloors);
   // Nothing was pulled when there never was a trusted pair: same floor, accurate reason.
   if (floor?.triggered && paired.length === 0) floor = { ...floor, reason: settings.noTrustedPairReason };
   return finding('exitLiquidity', settings, {
     level,
     threshold,
+    step,
     floor,
     measured: {
       exitLiquidityUsd: total,
@@ -271,10 +281,11 @@ function poolAge(ctx: RuleContext): Finding {
   }
   const ageDays =
     (ctx.now.getTime() - Date.parse(oldest.createdAt)) / MS_PER_HOUR / HOURS_PER_DAY;
-  const { level, threshold } = levelFrom(ageDays, settings.table);
+  const { level, threshold, step } = levelFrom(ageDays, settings.table);
   return finding('poolAge', settings, {
     level,
     threshold,
+    step,
     floor: valueFloor(ageDays, settings.ageFloors),
     measured: {
       ageDays,
@@ -387,10 +398,11 @@ function holderConcentration(ctx: RuleContext): Finding {
   }
   // `label` is deliberately ignored: it is unreliable (null for every top USDC holder).
   if (topHoldersSum !== null) sources.push(source(topHolders, ['holders[].percentage']));
-  const { level, threshold } = levelFrom(value, settings.table);
+  const { level, threshold, step } = levelFrom(value, settings.table);
   return finding('holderConcentration', settings, {
     level,
     threshold,
+    step,
     measured: { top10Percent: value, tokenInfoTop10Percent: infoTop10, topHoldersSumPercent: topHoldersSum },
     sources,
     notes,
@@ -459,10 +471,11 @@ function sellPressureTrades(ctx: RuleContext): Finding {
     });
   }
   const sellShare = flow.sellUsd / totalUsd;
-  const { level, threshold } = levelFrom(sellShare, settings.table);
+  const { level, threshold, step } = levelFrom(sellShare, settings.table);
   return finding('sellPressureTrades', settings, {
     level,
     threshold,
+    step,
     weight,
     measured: { ...measured, sellShareUsd: sellShare },
     sources,
@@ -505,10 +518,11 @@ function sellPressurePools(ctx: RuleContext): Finding {
     });
   }
   const sellShare = sells / (buys + sells);
-  const { level, threshold } = levelFrom(sellShare, settings.table);
+  const { level, threshold, step } = levelFrom(sellShare, settings.table);
   return finding('sellPressurePools', settings, {
     level,
     threshold,
+    step,
     measured: { ...measured, sellShareCount: sellShare },
     sources,
     notes,
@@ -537,10 +551,11 @@ function volumeToLiquidity(ctx: RuleContext): Finding {
   const ratio = volume / liquidityUsd;
   const high = matchStep(ratio, settings.high);
   const low = high ? null : matchStep(ratio, settings.low);
-  const step = high ?? low;
+  const matched = high ?? low;
   return finding('volumeToLiquidity', settings, {
-    level: step?.level ?? 0,
-    threshold: step?.label ?? null,
+    level: matched?.level ?? 0,
+    threshold: matched?.label ?? null,
+    step: matched?.step ?? null,
     measured: { ratio, ...measured },
     sources,
   });
@@ -566,10 +581,11 @@ function priceChange24h(ctx: RuleContext): Finding {
     return finding('priceChange24h', settings, unknown('missing_field', sources, notes));
   }
   const change = pool.tokenPriceChangeH24;
-  const { level, threshold } = levelFrom(Math.abs(change), settings.table);
+  const { level, threshold, step } = levelFrom(Math.abs(change), settings.table);
   return finding('priceChange24h', settings, {
     level,
     threshold,
+    step,
     measured: { priceChangePercent: change },
     sources,
     notes,
@@ -583,8 +599,8 @@ function gtScore(ctx: RuleContext): Finding {
   if (tokenInfo.status !== 'ok') return finding('gtScore', settings, unknown(tokenInfo.reason, sources));
   const score = toNumber(tokenInfo.data.data.attributes.gt_score);
   if (score === null) return finding('gtScore', settings, unknown('missing_field', sources));
-  const { level, threshold } = levelFrom(score, settings.table);
-  return finding('gtScore', settings, { level, threshold, measured: { gtScore: score }, sources });
+  const { level, threshold, step } = levelFrom(score, settings.table);
+  return finding('gtScore', settings, { level, threshold, step, measured: { gtScore: score }, sources });
 }
 
 function communityReports(ctx: RuleContext): Finding {
@@ -603,10 +619,11 @@ function communityReports(ctx: RuleContext): Finding {
   if (!worst || worst.communitySusReports === null) {
     return finding('communityReports', settings, unknown('not_applicable', sources));
   }
-  const { level, threshold } = levelFrom(worst.communitySusReports, settings.table);
+  const { level, threshold, step } = levelFrom(worst.communitySusReports, settings.table);
   return finding('communityReports', settings, {
     level,
     threshold,
+    step,
     measured: { susReports: worst.communitySusReports },
     sources,
     notes: [{ code: 'MEASURED_IN_POOL', params: { name: worst.name, address: worst.address } }],
@@ -632,11 +649,12 @@ function gtScoreDetails(ctx: RuleContext): Finding {
     if (value < settings.lowSubscoreBelow) lowCount++;
   }
   if (known === 0) return finding('gtScoreDetails', settings, unknown('missing_field', sources));
-  const { level, threshold } = levelFrom(lowCount, settings.table);
+  const { level, threshold, step } = levelFrom(lowCount, settings.table);
   return finding('gtScoreDetails', settings, {
     level,
     threshold,
-    measured: { lowSubScores: lowCount, ...subScores },
+    step,
+    measured: { lowSubScores: lowCount, lowSubscoreBelow: settings.lowSubscoreBelow, ...subScores },
     sources,
   });
 }
