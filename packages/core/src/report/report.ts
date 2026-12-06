@@ -4,6 +4,8 @@
  *   that are never dropped (limited mode, missing data). No sources, rules or thresholds.
  * - details: every finding with its source endpoints and fields, rule and matched threshold, the
  *   score line with confidence and range, and the sell-pressure block with the trades window.
+ * Every finding also comes as a label row (`ReportItem.fact`): a short name, its figure in words and
+ * a mark, with the floor note, source, rule and threshold apart, for the web page's "Token Facts".
  * Template based and deterministic: every number comes from the assessment's findings, every word
  * from glossary.ts. An optional LLM layer may reword the text later but must never add figures.
  */
@@ -41,6 +43,33 @@ const SELL_PRESSURE_RULES: readonly RuleId[] = ['sellPressurePools', 'sellPressu
 /** Keys of the gtScoreDetails measurement that are not sub-scores. */
 const GT_DETAIL_META_KEYS = new Set(['lowSubScores', 'lowSubscoreBelow']);
 
+/**
+ * How a finding's row is marked on the label. A risk is severe (✕) when it triggers a score floor or
+ * its level reaches `config.facts.severeLevel`, caution (!) otherwise. A finding without risk is
+ * "clear" (a dash), never a check mark: that would read as "safe".
+ */
+export type FactMark = 'severe' | 'caution' | 'unknown' | 'clear' | 'info';
+
+/** A finding as one row of the label, with the parts of `text` and `trace` apart. */
+export interface ReportFact {
+  /** Short row name, e.g. "Top 10 wallets". */
+  name: string;
+  /** The English technical term behind the name, e.g. "mint authority"; null when the name is the term. */
+  term: string | null;
+  /** The figure in words, from the same measured value as `text`: "less than $1", "at least 4.7 hours", "unknown". */
+  value: string;
+  mark: FactMark;
+  /** The finding in one sentence without its floor note: `text` up to the note. */
+  statement: string;
+  /** "Score at least 80: liquidity pulled." when the finding triggered a floor; otherwise null. */
+  floorNote: string | null;
+  /** Source endpoints and fields, as in `trace`. */
+  source: string;
+  rule: RuleId;
+  /** The configured threshold that matched, in the reader's language; null when none matched. */
+  threshold: string | null;
+}
+
 /** A finding in the details: its figure, explanations, and where it came from. */
 export interface ReportItem {
   ruleId: RuleId;
@@ -51,6 +80,8 @@ export interface ReportItem {
   details: string[];
   /** Source endpoints and fields, the rule, and the configured threshold that matched. */
   trace: string;
+  /** The same finding as a label row. */
+  fact: ReportFact;
 }
 
 /** A risk in the summary: one plain sentence with its figure and without technical terms. */
@@ -80,9 +111,11 @@ export interface ReportSummary {
   noRisk: string | null;
   /**
    * Safety guidance, never investment advice: the strongest floor reason's own sentence when a floor
-   * applies, otherwise the band's.
+   * applies, otherwise the band's. `text` stands alone after the risk list (the CLI). `labelText` is
+   * for a view that shows the band right above it and the findings below (the web label): the same
+   * floor sentence, or the band's guidance without the band's name.
    */
-  advice: { heading: string; text: string };
+  advice: { heading: string; text: string; labelText: string };
 }
 
 /** The full view: every finding with its source, rule and threshold. */
@@ -91,6 +124,8 @@ export interface ReportDetails {
   scoreLine: string;
   /** Always explains confidence ("how much could be checked", not "how trustworthy"); the range too when shown. */
   scoreLegend: string;
+  /** Confidence, and the range when the score line shows one, in plain sentences (the line under the label). */
+  confidenceNote: string;
   /** The sources limited mode could not reach; set only in limited mode. */
   limitedMode: string | null;
   /** Headings of the item lists below, in the report's language, so every view words them the same. */
@@ -116,6 +151,8 @@ export interface TokenReport {
   language: ReportLanguage;
   address: string;
   title: string;
+  /** The token's name and symbol as in the title, or "Unknown token": the label's token line. */
+  token: string;
   summary: ReportSummary;
   details: ReportDetails;
   /** Shown under either view: wherever CoinGecko data is shown, these two lines are too. */
@@ -143,6 +180,7 @@ export function buildReport(
     address: assessment.address,
     // Without a name or symbol the title says so; the address has its own line and is never a name.
     title: words.title(token ?? words.unknownToken),
+    token: token ?? words.unknownToken,
     summary: summaryOf(assessment, token ?? words.thisToken, context),
     details: detailsOf(assessment, context),
     attribution: { ...COINGECKO_ATTRIBUTION },
@@ -167,14 +205,19 @@ function summaryOf(assessment: RiskAssessment, token: string, context: Context):
     risksHeading: assessment.band === 'low' ? words.headings.pointsToNote : words.headings.mainRisks,
     risks: risks.map((f) => ({ ruleId: f.ruleId, text: sentence(summaryLine(f, context)) })),
     noRisk,
-    advice: { heading: words.summary.adviceHeading, text: adviceOf(assessment, words) },
+    advice: { heading: words.summary.adviceHeading, ...adviceOf(assessment, words) },
   };
 }
 
 /** The strongest floor's sentence (ties: rule order), or the band's guidance when no floor applies. */
-function adviceOf(assessment: RiskAssessment, words: ReportWording): string {
+function adviceOf(assessment: RiskAssessment, words: ReportWording): { text: string; labelText: string } {
   const strongest = [...assessment.floorsApplied].sort((a, b) => b.minScore - a.minScore)[0];
-  return strongest ? words.summary.floorAdvice[strongest.reason] : words.summary.advice[assessment.band ?? 'unknown'];
+  if (strongest) {
+    const sentence = words.summary.floorAdvice[strongest.reason];
+    return { text: sentence, labelText: sentence };
+  }
+  const band = assessment.band ?? 'unknown';
+  return { text: words.summary.advice[band], labelText: words.summary.labelAdvice[band] };
 }
 
 function detailsOf(assessment: RiskAssessment, context: Context): ReportDetails {
@@ -186,6 +229,7 @@ function detailsOf(assessment: RiskAssessment, context: Context): ReportDetails 
     heading: words.headings.details,
     scoreLine: scoreLineOf(assessment, context),
     scoreLegend: words.scoreLegend(showsRange(assessment)),
+    confidenceNote: confidenceNoteOf(assessment, context),
     limitedMode: assessment.limitedMode.active
       ? words.limitedModeDetails(missingSources(assessment, context))
       : null,
@@ -311,6 +355,14 @@ function scoreLineOf(assessment: RiskAssessment, { words, format, language }: Co
     band: BAND_TEXT[language][assessment.band],
     confidence,
     range: showsRange(assessment) ? `${format.integer(min)}-${format.integer(max)}` : null,
+  });
+}
+
+function confidenceNoteOf(assessment: RiskAssessment, { words, format }: Context): string {
+  const { min, max } = assessment.range;
+  return words.confidenceNote({
+    confidence: format.wholePercent(assessment.confidence),
+    range: showsRange(assessment) ? { min: format.integer(min), max: format.integer(max) } : null,
   });
 }
 
@@ -474,7 +526,12 @@ function itemFor(finding: Finding, context: Context): ReportItem {
     status: finding.status,
     text: sentence(withFloor(line, finding, context)),
     details,
-    trace: traceOf(finding, context),
+    trace: context.words.trace({
+      sources: sourcesOf(finding),
+      rule: finding.ruleId,
+      threshold: thresholdOf(finding, context),
+    }),
+    fact: factOf(finding, sentence(line), context),
   };
 }
 
@@ -484,15 +541,99 @@ function withFloor(line: string, finding: Finding, { words, format, language }: 
   return `${line} ${words.floorNote(reason, format.integer(finding.floor.minScore))}`;
 }
 
-function traceOf(finding: Finding, { words, format }: Context): string {
-  const sources = finding.sources
+/** The source endpoints and fields: "top-pools-by-token (pool_created_at) + pools-multi (…)". */
+function sourcesOf(finding: Finding): string {
+  return finding.sources
     .map((source) => `${SOURCE_TRACE_LABEL[source.endpointId] ?? source.endpointId} (${source.fields.join(', ')})`)
     .join(' + ');
-  return words.trace({
-    sources,
+}
+
+function thresholdOf(finding: Finding, { format }: Context): string | null {
+  return finding.step ? format.threshold(finding.step) : null;
+}
+
+function factOf(finding: Finding, statement: string, context: Context): ReportFact {
+  const { words, format, language } = context;
+  const floor = finding.floor?.triggered ? finding.floor : null;
+  return {
+    name: words.factName[finding.ruleId],
+    term: words.factTerm[finding.ruleId] ?? null,
+    value: finding.status === 'unknown' ? words.unknownWord : factValue(finding, context),
+    mark: markOf(finding, context.config),
+    statement,
+    floorNote: floor
+      ? words.factFloorNote(FLOOR_REASON_TEXT[language][floor.reason], format.integer(floor.minScore))
+      : null,
+    source: sourcesOf(finding),
     rule: finding.ruleId,
-    threshold: finding.step ? format.threshold(finding.step) : null,
-  });
+    threshold: thresholdOf(finding, context),
+  };
+}
+
+/**
+ * Only a triggered floor counts: an unknown rule carries the strongest floor it could impose, untriggered,
+ * and no level.
+ */
+function markOf(finding: Finding, config: RiskConfig): FactMark {
+  switch (finding.status) {
+    case 'unknown':
+      return 'unknown';
+    case 'info':
+      return 'info';
+    case 'ok':
+      return 'clear';
+    case 'risk':
+      return finding.floor?.triggered || (finding.level ?? 0) >= config.facts.severeLevel ? 'severe' : 'caution';
+  }
+}
+
+/** A known finding's figure in words, from the same measured values and formats as its sentence. */
+function factValue(finding: Finding, context: Context): string {
+  const { words, format } = context;
+  const values = words.factValues;
+  const measured = (key: string) => measuredNumber(finding, key);
+  /** A figure the finding does not carry is shown as unknown, never guessed. */
+  const show = (value: number | null, formatValue: (v: number) => string) =>
+    value === null ? words.unknownWord : formatValue(value);
+
+  switch (finding.ruleId) {
+    case 'exitLiquidity': {
+      if (noPools(finding)) return values.noPools;
+      if (measured('trustedPairPools') === 0) return values.noTrustedExit;
+      if (noActiveExit(finding)) return values.noActiveExit;
+      const usd = measured('exitLiquidityUsd');
+      const amount = show(usd, format.usd);
+      return exitIsLowerBound(finding, usd) ? values.atLeast(amount) : amount;
+    }
+    case 'poolAge':
+      // The oldest pool CoinGecko lists: the token can be older, never younger.
+      return values.atLeast(show(measured('ageDays'), format.age));
+    case 'mintAuthority':
+    case 'freezeAuthority':
+      // ok = the authority is closed; risk and info = it is open.
+      return values.authority(finding.status !== 'ok');
+    case 'holderConcentration':
+      return show(measured('top10Percent'), format.percent);
+    case 'sellPressurePools':
+      return show(measured('sellShareCount'), format.share);
+    case 'sellPressureTrades':
+      return show(measured('sellShareUsd'), format.share);
+    case 'volumeToLiquidity':
+      // Both amounts for every token: next to an exit liquidity under a dollar a ratio means nothing,
+      // and one shape reads the same on every label. The ratio is in the sentence and the threshold.
+      return values.volumeAndLiquidity(
+        show(measured('volumeH24Usd'), format.usdCompact),
+        show(measured('exitLiquidityUsd'), format.usdCompact),
+      );
+    case 'priceChange24h':
+      return show(measured('priceChangePercent'), format.change);
+    case 'gtScore':
+      return values.outOf100(show(measured('gtScore'), format.decimal));
+    case 'communityReports':
+      return show(measured('susReports'), format.integer);
+    case 'gtScoreDetails':
+      return lowSubScores(finding, context) ?? values.noLowSubScores;
+  }
 }
 
 interface Lines {

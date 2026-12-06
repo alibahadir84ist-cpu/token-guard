@@ -102,6 +102,14 @@ export interface RiskConfig {
      */
     readonly technicalRules: ReadonlyArray<keyof RiskConfig['rules']>;
   };
+  /** How the label (the web page's "Token Facts") marks each finding's row. Neither changes a score. */
+  readonly facts: {
+    /**
+     * A risk is marked severe (✕) when it triggers a score floor or its level (0..1) reaches this;
+     * every other risk is marked caution (!).
+     */
+    readonly severeLevel: number;
+  };
   /**
    * The token pools scan. The endpoint lists pools traded in the last 24 hours ("active") before the
    * rest (measured, not documented: docs/endpoints.md, Note 9), so the scan stops after the first
@@ -185,7 +193,7 @@ export interface RiskConfig {
 }
 
 export const RISK_CONFIG: RiskConfig = {
-  version: '2026-12-05.6',
+  version: '2026-12-06.1',
   bands: [
     { band: 'critical', minScore: 75 },
     { band: 'high', minScore: 50 },
@@ -203,6 +211,11 @@ export const RISK_CONFIG: RiskConfig = {
     minConfidence: 0.8,
     // GeckoTerminal's own scores and the volume/liquidity ratio need background to read.
     technicalRules: ['gtScoreDetails', 'gtScore', 'volumeToLiquidity'],
+  },
+  facts: {
+    // A rule at three quarters of its worst level or above, or one that sets a minimum score, is a
+    // strong sign on its own.
+    severeLevel: 0.75,
   },
 
   poolScan: {

@@ -1,60 +1,22 @@
+/*
+ * Token Guard: a label on a shelf. The page is the shelf (grey), the report is a white label with a
+ * black border, set in Archivo; addresses are in Fragment Mono. Colour means risk and nothing else:
+ * red for the two high bands and strong signs, amber (only ever a fill under black) for moderate
+ * risk and caution, blue for low risk. Errors and notices are ink only. No green, no grey text.
+ */
+
 :root {
-  color-scheme: light dark;
-  --bg: #f5f4f0;
-  --surface: #ffffff;
-  --ink: #15171c;
-  --muted: #5a606c;
-  --line: #e2e0d8;
-  --track: #e9e7e1;
-  --accent: #1f3a5f;
-  --accent-ink: #ffffff;
-  --focus: #2563eb;
-  --risk: #b42318;
-  --info: #2f5f8a;
-  --limited-bg: #fff4d6;
-  --limited-ink: #6b4500;
-  --limited-line: #efc25a;
-  --alert-bg: #fdecea;
-  --alert-ink: #8a1c12;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  line-height: 1.55;
-  background: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-
-/* Band colours: never green for "low", which would read as "safe". */
-.band-critical { --band: #b42318; }
-.band-high { --band: #c4320a; }
-.band-moderate { --band: #a15c07; }
-.band-low { --band: #2f5f8a; }
-.band-unknown { --band: #5a606c; }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f1115;
-    --surface: #171a21;
-    --ink: #e8e9ec;
-    --muted: #9ca3af;
-    --line: #2a2f3a;
-    --track: #2a2f3a;
-    --accent: #8fb3e8;
-    --accent-ink: #0f1115;
-    --focus: #8fb3e8;
-    --risk: #f97066;
-    --info: #7fb2e5;
-    --limited-bg: #3a2c0b;
-    --limited-ink: #f6d58a;
-    --limited-line: #6b5216;
-    --alert-bg: #3b1513;
-    --alert-ink: #ffb4ab;
-  }
-  .band-critical { --band: #f97066; }
-  .band-high { --band: #fb8b5b; }
-  .band-moderate { --band: #f2b84b; }
-  .band-low { --band: #7fb2e5; }
-  .band-unknown { --band: #9ca3af; }
+  --shelf: #e6e9ee;
+  --label: #ffffff;
+  --ink: #000000;
+  --danger: #c4161c;
+  --caution: #f5a300;
+  --low: #1f5fbf;
+  --placeholder: #616161;
+  --bar: #c9ced6;
+  --font: 'Archivo Variable', 'Archivo', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'Fragment Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  color-scheme: light;
 }
 
 *,
@@ -63,489 +25,970 @@
   box-sizing: border-box;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 body {
   margin: 0;
+  background: var(--shelf);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1.125rem;
+  line-height: 1.625rem;
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+}
+
+p,
+dd {
+  margin: 0;
+  text-wrap: pretty;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
 }
 
 a {
-  color: var(--accent);
-  text-underline-offset: 2px;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+/* Hover only where there is a pointer: on a touch screen, :hover sticks to what was last tapped. */
+@media (hover: hover) {
+  a:hover {
+    text-decoration-thickness: 2px;
+  }
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* Every control here shows its own pressed state (below), so the grey tap flash is turned off. */
+button,
+summary {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 :focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--focus) 45%, transparent);
+  outline: 3px solid var(--ink);
   outline-offset: 2px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Page */
+
 .page {
-  max-width: 760px;
-  min-height: 100vh;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 24px 20px 40px;
-  display: flex;
-  flex-direction: column;
+  padding: 20px 40px 64px;
 }
 
-main {
-  flex: 1;
-}
-
-/* Masthead: brand and the EN/TR switch */
 .masthead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  margin-bottom: 40px;
 }
 
-.brand {
+.wordmark {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0;
-  font-weight: 700;
-  font-size: 1.05rem;
-  letter-spacing: -0.01em;
+  font-size: 1.25rem;
+  line-height: 1.5rem;
+  font-weight: 800;
+  font-stretch: 87.5%;
 }
 
-.brand-mark {
-  width: 22px;
-  height: 26px;
-  background: var(--accent);
-  clip-path: polygon(50% 0, 100% 16%, 100% 55%, 50% 100%, 0 55%, 0 16%);
+.wordmark-icon {
+  flex: none;
 }
 
 .language {
-  display: inline-flex;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
+  display: flex;
+  border: 2px solid var(--ink);
+  background: var(--label);
 }
 
 .language button {
-  padding: 5px 12px;
+  min-width: 48px;
+  min-height: 40px;
+  padding: 8px 12px;
   border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 650;
-  letter-spacing: 0.05em;
+  background: var(--label);
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 700;
   cursor: pointer;
 }
 
+.language button + button {
+  border-left: 2px solid var(--ink);
+}
+
 .language button[aria-pressed='true'] {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--ink);
+  color: var(--label);
+}
+
+@media (hover: hover) {
+  .language button[aria-pressed='false']:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    'intro label'
+    'checks label';
+  column-gap: 72px;
+  row-gap: 56px;
+  align-items: start;
+}
+
+.intro {
+  grid-area: intro;
+}
+
+.label-area {
+  grid-area: label;
+  scroll-margin-top: 12px;
+}
+
+.checks {
+  grid-area: checks;
 }
 
 /* Intro and form */
+
 .intro h1 {
-  margin: 44px 0 10px;
-  font-size: clamp(1.75rem, 4.6vw, 2.5rem);
-  line-height: 1.15;
-  letter-spacing: -0.025em;
-  font-weight: 750;
+  margin: 0 0 12px;
+  max-width: 22ch;
+  font-size: 1.75rem;
+  line-height: 2.125rem;
+  font-weight: 700;
 }
 
-.intro p {
-  max-width: 58ch;
-  margin: 0 0 28px;
-  color: var(--muted);
-  font-size: 1.05rem;
+.intro-text {
+  max-width: 34em;
+  margin-bottom: 28px;
 }
 
 .check-form label {
   display: block;
   margin-bottom: 8px;
-  font-size: 0.9rem;
-  font-weight: 600;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 700;
 }
 
 .field {
   display: flex;
-  gap: 10px;
+  max-width: 560px;
 }
 
 .field input {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  padding: 13px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
+  min-height: 52px;
+  padding: 12px 14px;
+  border: 2px solid var(--ink);
+  border-right: 0;
+  border-radius: 0;
+  background: var(--label);
   color: var(--ink);
-  font: 0.95rem/1.4 var(--mono);
+  font-family: var(--mono);
+  font-size: 1rem;
+  line-height: 1.5rem;
 }
 
 .field input::placeholder {
-  color: var(--muted);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-}
-
-.field input:focus-visible {
-  border-color: var(--focus);
-  outline-offset: 0;
+  color: var(--placeholder);
+  opacity: 1;
+  font-family: var(--font);
 }
 
 .field input[aria-invalid='true'] {
-  border-color: var(--alert-ink);
+  outline: 2px solid var(--ink);
+  outline-offset: -6px;
 }
 
-.field button {
-  padding: 0 24px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font: inherit;
-  font-weight: 650;
+.field input:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.field button,
+.button {
+  min-height: 52px;
+  padding: 12px 20px;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--ink);
+  color: var(--label);
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.field button:disabled {
-  opacity: 0.6;
-  cursor: progress;
-}
-
-@media (max-width: 520px) {
-  .field {
-    flex-direction: column;
-  }
-  .field button {
-    padding: 12px;
+@media (hover: hover) {
+  .field button:hover,
+  .button:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
   }
 }
 
-/* Status lines */
-.banner-limited,
-.callout-limited {
-  border: 1px solid var(--limited-line);
-  background: var(--limited-bg);
-  color: var(--limited-ink);
-  font-weight: 500;
-}
-
-.banner-limited {
-  margin: 16px 0 0;
-  padding: 12px 14px;
-  border-radius: 10px;
-  font-size: 0.92rem;
-}
-
-.loading {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  margin: 18px 0 0;
-  color: var(--muted);
-}
-
-.loading strong {
-  color: var(--ink);
-}
-
-.spinner {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin-top: 3px;
-  border: 2px solid var(--track);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.9s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
-}
-
-.alert {
-  margin: 18px 0 0;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--alert-bg);
-  color: var(--alert-ink);
-}
-
-/* Report card */
-.result {
-  margin-top: 28px;
-  outline: none;
-}
-
-.report {
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-top: 4px solid var(--band);
-  border-radius: 14px;
-  background: var(--surface);
-  box-shadow:
-    0 1px 2px rgb(16 24 40 / 0.04),
-    0 10px 28px -14px rgb(16 24 40 / 0.18);
-}
-
-.report-head {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-
-.dial {
-  flex: none;
-  width: 86px;
-  height: 86px;
-  border-radius: 50%;
-  display: grid;
-  place-content: center;
-  text-align: center;
-  background:
-    radial-gradient(closest-side, var(--surface) 79%, transparent 80% 100%),
-    conic-gradient(var(--band) calc(var(--score) * 1%), var(--track) 0);
-}
-
-.dial-value {
-  color: var(--band);
-  font-size: 1.75rem;
-  font-weight: 750;
-  line-height: 1;
-}
-
-.dial-max {
-  color: var(--muted);
-  font-size: 0.72rem;
-}
-
-.report-title {
-  min-width: 0;
-}
-
-.report-title h2 {
-  margin: 0;
-  font-size: 1.2rem;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-}
-
-.address {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font: 0.8rem/1.4 var(--mono);
-  word-break: break-all;
-}
-
-.verdict {
-  margin: 20px 0 0;
-  font-size: 1.12rem;
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.callout {
-  margin: 12px 0 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--ink) 5%, transparent);
-  font-size: 0.93rem;
-}
-
-.risks h3,
-.advice h3 {
-  margin: 24px 0 8px;
-  color: var(--muted);
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.risks p {
-  margin: 0;
-}
-
-.risks ol {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding-left: 1.3em;
-}
-
-.risks li::marker {
-  color: var(--band);
+.field-error {
+  max-width: 560px;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 4px solid var(--ink);
+  font-size: 1rem;
+  line-height: 1.5rem;
   font-weight: 700;
 }
 
-.advice {
+.examples {
   margin-top: 24px;
-  padding: 14px 16px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--band) 8%, var(--surface));
 }
 
-.advice h3 {
-  margin-top: 0;
+.examples-label {
+  margin-bottom: 8px;
+  font-size: 1rem;
+  line-height: 1.5rem;
 }
 
-.advice p {
-  margin: 0;
-}
-
-/* Details, folded by default */
-.details {
-  margin-top: 22px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-}
-
-.details > summary {
+.chips {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 0;
-  font-weight: 650;
-  cursor: pointer;
-  list-style: none;
-}
-
-.details > summary::-webkit-details-marker {
-  display: none;
-}
-
-.details > summary::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-right: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
-  transform: rotate(-45deg);
-  transition: transform 0.15s ease;
-}
-
-.details[open] > summary::before {
-  transform: rotate(45deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .details > summary::before {
-    transition: none;
-  }
-}
-
-.details-body {
-  padding: 2px 0 6px;
-}
-
-.score-line {
-  margin: 6px 0 4px;
-  font-weight: 600;
-}
-
-.muted {
-  margin: 4px 0;
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.data-time {
-  margin-top: 20px;
-}
-
-.item-section h4 {
-  margin: 22px 0 10px;
-  font-size: 0.95rem;
-}
-
-.items {
-  display: grid;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.item {
-  display: grid;
-  grid-template-columns: 24px 1fr;
-  gap: 10px;
+.chip {
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--label);
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-.marker {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
+/* Underlined, not filled: a black fill is how the language switch shows the chosen option. */
+@media (hover: hover) {
+  .chip:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+}
+
+/* Pressed: the hover cue, so a tap on a touch screen shows too. */
+.chip:active,
+.field button:active,
+.button:active,
+.language button[aria-pressed='false']:active,
+.fact summary:active .fact-name {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.text-button:active {
+  text-decoration-thickness: 2px;
+}
+
+.examples-note {
+  margin-top: 8px;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+/* Limited mode is a caution about the data, so it gets the amber fill, always under black. */
+.banner-limited,
+.label-limited {
+  border: 2px solid var(--ink);
+  background: var(--caution);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.banner-limited {
+  max-width: 560px;
+  margin-top: 24px;
+  padding: 10px 14px;
+}
+
+/* What we check */
+
+.checks h2 {
+  margin: 0 0 8px;
+  font-size: 1.5rem;
+  line-height: 1.875rem;
+  font-weight: 800;
+  font-stretch: 87.5%;
+}
+
+.checks > p {
+  max-width: 34em;
+  margin-bottom: 16px;
+}
+
+.checks dl {
   display: grid;
-  place-content: center;
-  background: var(--track);
-  color: var(--muted);
-  font-size: 0.75rem;
+  max-width: 34em;
+  margin: 0;
+  border-top: 2px solid var(--ink);
+}
+
+.checks dl > div {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ink);
+}
+
+.checks dt {
   font-weight: 700;
 }
 
-.item-risk .marker {
-  background: color-mix(in srgb, var(--risk) 14%, transparent);
-  color: var(--risk);
+.checks dd {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.5rem;
 }
 
-.item-info .marker {
-  background: color-mix(in srgb, var(--info) 14%, transparent);
-  color: var(--info);
+/* The label */
+
+.label {
+  padding: 16px 20px 18px;
+  border: 2px solid var(--ink);
+  background: var(--label);
 }
 
-.item-body {
-  min-width: 0;
+.label:focus {
+  outline: none;
 }
 
-.item-text {
-  margin: 1px 0 0;
-  font-weight: 500;
+.label-strip {
+  margin: -16px -20px 14px;
+  padding: 6px 20px;
+  background: var(--ink);
+  color: var(--label);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 700;
 }
 
-.item-detail {
-  margin: 4px 0 0;
-  font-size: 0.93rem;
+.label-title {
+  margin: 0;
+  font-size: 3.75rem;
+  line-height: 3.5rem;
+  font-weight: 900;
+  font-stretch: 62%;
 }
 
-.trace {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 0.8rem;
+.label-token {
+  margin-top: 8px;
+  font-size: 1.5rem;
+  line-height: 1.875rem;
+  font-weight: 700;
+  font-stretch: 87.5%;
   overflow-wrap: anywhere;
 }
 
-/* Attribution and disclaimer: under the card, and under the page */
-.report-foot,
-.page-foot {
+.label-address {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 16px;
-  color: var(--muted);
-  font-size: 0.85rem;
+  align-items: center;
+  gap: 4px 14px;
+  margin-top: 6px;
 }
 
-.report-foot {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+.address {
+  font-family: var(--mono);
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.address-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.text-button {
+  min-height: 32px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .text-button:hover {
+    text-decoration-thickness: 2px;
+  }
+}
+
+.copy-note {
+  flex-basis: 100%;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 700;
+}
+
+/* The text to copy by hand when the browser refuses: one tap selects all of it. */
+.copy-fallback {
+  flex-basis: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--ink);
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.rule {
+  height: 5px;
+  margin: 14px 0;
+  border: 0;
+  background: var(--ink);
+}
+
+.rule-heavy {
+  height: 10px;
+}
+
+/* The verdict: the band's colour as a slab, with its mark, its word and the score. Low risk has no
+   mark, so the word takes the free space and the score stays at the right edge either way. */
+
+.verdict {
+  display: flex;
+  align-items: center;
+  column-gap: 12px;
+  padding: 10px 14px;
+  font-size: 2.25rem;
+  line-height: 2.5rem;
+  font-weight: 800;
+  font-stretch: 75%;
+  --band-line: var(--ink);
+}
+
+.verdict-critical,
+.verdict-high {
+  background: var(--danger);
+  color: #fff;
+  --band-line: var(--danger);
+}
+
+.verdict-moderate {
+  background: var(--caution);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+.verdict-low {
+  background: var(--low);
+  color: #fff;
+  --band-line: var(--low);
+}
+
+.verdict-unknown {
+  background: var(--label);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+.verdict .mark {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 2rem;
+}
+
+.verdict .mark svg {
+  width: 22px;
+  height: 22px;
+}
+
+.verdict-word {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.verdict-score {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The example is a recording, not a check: its verdict is drawn in outline. */
+.label[data-example] .verdict {
+  background: var(--label);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 4px var(--band-line);
+}
+
+.label[data-example] .verdict .mark {
+  color: var(--band-line);
+}
+
+.label-advice {
+  margin-top: 12px;
+  font-weight: 700;
+}
+
+.label-note {
+  margin-top: 8px;
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.label-limited {
+  margin-top: 10px;
+  padding: 8px 12px;
+}
+
+.label-hint {
+  margin-bottom: 4px;
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.label-subhead {
+  margin: 0 0 2px;
+  font-size: 1.125rem;
+  line-height: 1.625rem;
+  font-weight: 800;
+}
+
+/* Rows */
+
+.facts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fact + .fact {
+  border-top: 1px solid var(--ink);
+}
+
+.fact summary {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) fit-content(55%) 26px;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 46px;
+  padding: 8px 0;
+  list-style: none;
+  cursor: pointer;
+}
+
+.fact summary::-webkit-details-marker {
+  display: none;
+}
+
+@media (hover: hover) {
+  .fact summary:hover .fact-name {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+}
+
+.fact-chevron {
+  width: 9px;
+  height: 9px;
+  margin-left: 1px;
+  border-right: 2px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
+  transform: rotate(-45deg);
+}
+
+.fact details[open] .fact-chevron {
+  transform: rotate(45deg);
+}
+
+.fact-name {
+  font-weight: 500;
+}
+
+/* The technical term after a plain row name, only on an open row: a closed row keeps its short name. */
+.fact details:not([open]) .fact-term {
+  display: none;
+}
+
+.fact-value {
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.fact-panel {
+  padding: 0 0 14px 24px;
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.fact-panel > p + p {
+  margin-top: 8px;
+}
+
+.fact-statement,
+.fact-floor {
+  font-weight: 700;
+}
+
+.fact-trace {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--ink);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.fact-trace > div {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  column-gap: 8px;
+}
+
+.fact-trace dt {
+  font-weight: 700;
+}
+
+.fact-trace dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Marks */
+
+.mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--ink);
+  background: var(--label);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1;
+  font-weight: 800;
+  font-stretch: 100%;
+}
+
+.mark-glyph {
+  display: block;
+}
+
+.mark svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.mark-severe {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+
+.mark-caution {
+  background: var(--caution);
+}
+
+.mark-clear {
+  border-color: transparent;
+  background: none;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend .mark {
+  width: 22px;
+  height: 22px;
+  font-size: 0.875rem;
+}
+
+.legend .mark svg {
+  width: 10px;
+  height: 10px;
+}
+
+.label-foot {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.label-foot p + p {
+  margin-top: 4px;
+}
+
+.under-label {
+  margin-top: 10px;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.under-label p + p {
+  margin-top: 4px;
+}
+
+/* Loading and notices */
+
+.bar {
+  display: block;
+  background: var(--bar);
+}
+
+.bar-token {
+  width: 55%;
+  height: 22px;
+  margin-top: 12px;
+}
+
+.verdict-loading {
+  height: 60px;
+  background: var(--bar);
+}
+
+.loading-line {
+  margin-top: 12px;
+  font-weight: 700;
+}
+
+.loading-line + .loading-line {
+  margin-top: 4px;
+  font-weight: 500;
+}
+
+.fact-loading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30%;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 46px;
+  padding: 8px 0 8px 24px;
+}
+
+.bar-value {
+  height: 14px;
+}
+
+.notice {
+  font-weight: 700;
+}
+
+.notice + .button,
+.notice + .countdown {
+  margin-top: 16px;
+}
+
+.countdown {
+  font-variant-numeric: tabular-nums;
 }
 
 .page-foot {
-  margin-top: 48px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
+  margin-top: 56px;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 
-.report-foot p,
-.page-foot p {
-  margin: 0;
+.page-foot p + p {
+  margin-top: 4px;
+}
+
+/* Motion: only a live label's figures and marks arrive, one row after another. */
+
+@media (prefers-reduced-motion: no-preference) {
+  .label[data-live] .fact-value,
+  .label[data-live] .fact .mark {
+    animation: fact-in 240ms ease-out both;
+    animation-delay: calc(var(--row, 0) * 45ms);
+  }
+
+  /* Out and back once (2.8 s), then still at full strength: motion that starts by itself stops
+     within 5 seconds (WCAG 2.2.2). */
+  .bar,
+  .verdict-loading {
+    animation: bar-pulse 1.4s ease-in-out 2 alternate;
+  }
+}
+
+@keyframes fact-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bar-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.55;
+  }
+}
+
+@media (max-width: 1119px) {
+  .layout {
+    column-gap: 48px;
+  }
+}
+
+/* One column: intro, the label, then what we check. */
+
+@media (max-width: 959px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-template-areas:
+      'intro'
+      'label'
+      'checks';
+    row-gap: 40px;
+  }
+
+  .label-area {
+    max-width: 520px;
+  }
+}
+
+@media (max-width: 560px) {
+  body {
+    font-size: 1.0625rem;
+    line-height: 1.5rem;
+  }
+
+  .page {
+    padding: 14px 16px 48px;
+  }
+
+  .masthead {
+    margin-bottom: 28px;
+  }
+
+  .intro h1 {
+    font-size: 1.5rem;
+    line-height: 1.875rem;
+  }
+
+  .field {
+    flex-direction: column;
+  }
+
+  .field input {
+    border-right: 2px solid var(--ink);
+    border-bottom: 0;
+  }
+
+  .label {
+    padding: 14px 14px 16px;
+  }
+
+  .label-strip {
+    margin: -14px -14px 12px;
+    padding: 6px 14px;
+  }
+
+  .label-title {
+    font-size: 2.75rem;
+    line-height: 2.625rem;
+  }
+
+  .label-token {
+    font-size: 1.3125rem;
+    line-height: 1.625rem;
+  }
+
+  .verdict {
+    column-gap: 10px;
+    padding: 10px 12px;
+    font-size: 1.875rem;
+    line-height: 2.125rem;
+  }
+
+  .verdict .mark {
+    width: 26px;
+    height: 26px;
+  }
+
+  .verdict .mark svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .fact summary {
+    column-gap: 8px;
+  }
+
+  .fact-panel {
+    padding-left: 22px;
+  }
 }

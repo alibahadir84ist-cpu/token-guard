@@ -1,0 +1,526 @@
+[
+  {
+    "network": "solana",
+    "address": "7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22",
+    "name": "Midnight",
+    "symbol": "NIGHT",
+    "mode": "pro",
+    "limitedMode": {
+      "active": false
+    },
+    "unavailableSources": [],
+    "fetchedAt": "2026-12-06T09:21:07.541Z",
+    "assessedAt": "2026-12-06T09:21:07.541Z",
+    "score": 80,
+    "band": "critical",
+    "confidence": 1,
+    "range": {
+      "min": 80,
+      "max": 80
+    },
+    "floorsApplied": [
+      {
+        "ruleId": "exitLiquidity",
+        "minScore": 80,
+        "reason": "LIQUIDITY_PULLED"
+      },
+      {
+        "ruleId": "poolAge",
+        "minScore": 30,
+        "reason": "VERY_NEW_TOKEN"
+      }
+    ],
+    "findings": [
+      {
+        "ruleId": "exitLiquidity",
+        "extra": false,
+        "status": "risk",
+        "level": 1,
+        "weight": 20,
+        "points": 20,
+        "measured": {
+          "exitLiquidityUsd": 0.012972595790548007,
+          "poolsScanned": 1,
+          "trustedPairPools": 1,
+          "inactivePairPools": 0,
+          "poolsCounted": 1,
+          "poolsWithoutComposition": 0,
+          "poolsWithoutVolume": 0,
+          "poolsNotCounted": 0,
+          "referencePoolName": "NIGHT / SOL",
+          "referencePoolAddress": "7JmSkqXzE6Upt4Ax8NxXwYq3nyFMcSNREvB1JjFR4hrs"
+        },
+        "threshold": "below 10000 usd -> 1",
+        "step": {
+          "compare": "below",
+          "threshold": 10000,
+          "unit": "usd",
+          "level": 1
+        },
+        "floor": {
+          "minScore": 80,
+          "triggered": true,
+          "reason": "LIQUIDITY_PULLED"
+        },
+        "sources": [
+          {
+            "endpointId": "top-pools-by-token",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/pools",
+            "fields": [
+              "relationships.base_token",
+              "relationships.quote_token",
+              "reserve_in_usd"
+            ]
+          },
+          {
+            "endpointId": "pools-multi",
+            "path": "/networks/solana/pools/multi/7JmSkqXzE6Upt4Ax8NxXwYq3nyFMcSNREvB1JjFR4hrs",
+            "fields": [
+              "base_token_liquidity_usd",
+              "quote_token_liquidity_usd"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "EXIT_LIQUIDITY_DEFINITION",
+            "params": {
+              "trustedQuotes": "SOL, USDC, USDT, JitoSOL, bSOL, mSOL, JupSOL"
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "poolAge",
+        "extra": false,
+        "status": "risk",
+        "level": 0.75,
+        "weight": 15,
+        "points": 11.25,
+        "measured": {
+          "ageDays": 1.0225525578703702,
+          "oldestPoolCreatedAt": "2026-12-05T08:48:39Z",
+          "oldestPoolName": "NIGHT / SOL",
+          "oldestPoolAddress": "7JmSkqXzE6Upt4Ax8NxXwYq3nyFMcSNREvB1JjFR4hrs",
+          "poolsScanned": 1
+        },
+        "threshold": "below 7 days -> 0.75",
+        "step": {
+          "compare": "below",
+          "threshold": 7,
+          "unit": "days",
+          "level": 0.75
+        },
+        "floor": {
+          "minScore": 30,
+          "triggered": true,
+          "reason": "VERY_NEW_TOKEN"
+        },
+        "sources": [
+          {
+            "endpointId": "top-pools-by-token",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/pools",
+            "fields": [
+              "pool_created_at"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "AGE_IS_LOWER_BOUND",
+            "params": {
+              "poolsScanned": 1,
+              "scanComplete": true
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "mintAuthority",
+        "extra": false,
+        "status": "ok",
+        "level": 0,
+        "weight": 12,
+        "points": 0,
+        "measured": {
+          "mint_authority": null,
+          "mintAuthority": null,
+          "tokenProgram": "spl-token"
+        },
+        "threshold": null,
+        "step": null,
+        "floor": {
+          "minScore": 50,
+          "triggered": false,
+          "reason": "OPEN_MINT_AUTHORITY"
+        },
+        "sources": [
+          {
+            "endpointId": "solana-rpc-mint-account",
+            "path": "getAccountInfo/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22",
+            "fields": [
+              "mintAuthority"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "AUTHORITY_FROM_RPC",
+            "params": {
+              "program": "spl-token"
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "freezeAuthority",
+        "extra": false,
+        "status": "ok",
+        "level": 0,
+        "weight": 12,
+        "points": 0,
+        "measured": {
+          "freeze_authority": null,
+          "freezeAuthority": null,
+          "tokenProgram": "spl-token"
+        },
+        "threshold": null,
+        "step": null,
+        "floor": {
+          "minScore": 60,
+          "triggered": false,
+          "reason": "OPEN_FREEZE_AUTHORITY"
+        },
+        "sources": [
+          {
+            "endpointId": "solana-rpc-mint-account",
+            "path": "getAccountInfo/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22",
+            "fields": [
+              "freezeAuthority"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "AUTHORITY_FROM_RPC",
+            "params": {
+              "program": "spl-token"
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "holderConcentration",
+        "extra": false,
+        "status": "risk",
+        "level": 1,
+        "weight": 15,
+        "points": 15,
+        "measured": {
+          "top10Percent": 99.9997,
+          "tokenInfoTop10Percent": 99.9997,
+          "topHoldersSumPercent": 99.99969999999999
+        },
+        "threshold": "atLeast 80 % -> 1",
+        "step": {
+          "compare": "atLeast",
+          "threshold": 80,
+          "unit": "%",
+          "level": 1
+        },
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "token-info",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/info",
+            "fields": [
+              "holders.distribution_percentage.top_10"
+            ]
+          },
+          {
+            "endpointId": "top-holders",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/top_holders",
+            "fields": [
+              "holders[].percentage"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "TOP_HOLDERS_MAY_BE_EXCHANGES_OR_POOLS"
+          }
+        ]
+      },
+      {
+        "ruleId": "sellPressureTrades",
+        "extra": false,
+        "status": "risk",
+        "level": 0.5,
+        "weight": 5,
+        "points": 2.5,
+        "measured": {
+          "buyCount": 12,
+          "sellCount": 12,
+          "buyUsd": 48882.901182263005,
+          "sellUsd": 91884.70965724517,
+          "windowSeconds": 13388,
+          "sellShareUsd": 0.652740421672743
+        },
+        "threshold": "atLeast 0.65 share -> 0.5",
+        "step": {
+          "compare": "atLeast",
+          "threshold": 0.65,
+          "unit": "share",
+          "level": 0.5
+        },
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "token-trades",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/trades",
+            "fields": [
+              "from_token_address",
+              "to_token_address",
+              "volume_in_usd",
+              "block_timestamp",
+              "is_anomalous"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "TRADES_WINDOW",
+            "params": {
+              "from": "2026-12-05T09:40:19Z",
+              "to": "2026-12-05T13:23:27Z",
+              "seconds": 13388,
+              "trades": 24
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "sellPressurePools",
+        "extra": false,
+        "status": "ok",
+        "level": 0,
+        "weight": 5,
+        "points": 0,
+        "measured": {
+          "buys": 17,
+          "sells": 16,
+          "pools": 1,
+          "sellShareCount": 0.48484848484848486
+        },
+        "threshold": null,
+        "step": null,
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "top-pools-by-token",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/pools",
+            "fields": [
+              "transactions.h24.buys",
+              "transactions.h24.sells",
+              "relationships.base_token"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "POOL_COUNTS_WINDOW",
+            "params": {
+              "window": "h24",
+              "pools": 1,
+              "quoteSidePools": 0,
+              "perspective": "queried_token"
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "volumeToLiquidity",
+        "extra": false,
+        "status": "risk",
+        "level": 1,
+        "weight": 4,
+        "points": 4,
+        "measured": {
+          "ratio": 53230022.98120233,
+          "volumeH24Usd": 690531.572056719,
+          "exitLiquidityUsd": 0.012972595790548007,
+          "pools": 1
+        },
+        "threshold": "atLeast 50 ratio -> 1",
+        "step": {
+          "compare": "atLeast",
+          "threshold": 50,
+          "unit": "ratio",
+          "level": 1
+        },
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "top-pools-by-token",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/pools",
+            "fields": [
+              "volume_usd.h24"
+            ]
+          },
+          {
+            "endpointId": "pools-multi",
+            "path": "/networks/solana/pools/multi/7JmSkqXzE6Upt4Ax8NxXwYq3nyFMcSNREvB1JjFR4hrs",
+            "fields": [
+              "base_token_liquidity_usd",
+              "quote_token_liquidity_usd"
+            ]
+          }
+        ],
+        "notes": []
+      },
+      {
+        "ruleId": "priceChange24h",
+        "extra": false,
+        "status": "ok",
+        "level": 0,
+        "weight": 4,
+        "points": 0,
+        "measured": {
+          "priceChangePercent": -5.9
+        },
+        "threshold": null,
+        "step": null,
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "top-pools-by-token",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/pools",
+            "fields": [
+              "price_change_percentage.h24"
+            ]
+          },
+          {
+            "endpointId": "pools-multi",
+            "path": "/networks/solana/pools/multi/7JmSkqXzE6Upt4Ax8NxXwYq3nyFMcSNREvB1JjFR4hrs",
+            "fields": [
+              "base_token_liquidity_usd",
+              "quote_token_liquidity_usd"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "MEASURED_IN_POOL",
+            "params": {
+              "name": "NIGHT / SOL",
+              "address": "7JmSkqXzE6Upt4Ax8NxXwYq3nyFMcSNREvB1JjFR4hrs"
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "gtScore",
+        "extra": false,
+        "status": "risk",
+        "level": 0.25,
+        "weight": 8,
+        "points": 2,
+        "measured": {
+          "gtScore": 60.51948051948052
+        },
+        "threshold": "below 75 points -> 0.25",
+        "step": {
+          "compare": "below",
+          "threshold": 75,
+          "unit": "points",
+          "level": 0.25
+        },
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "token-info",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/info",
+            "fields": [
+              "gt_score"
+            ]
+          }
+        ],
+        "notes": []
+      },
+      {
+        "ruleId": "communityReports",
+        "extra": true,
+        "status": "ok",
+        "level": 0,
+        "weight": 2,
+        "points": 0,
+        "measured": {
+          "susReports": 0
+        },
+        "threshold": null,
+        "step": null,
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "top-pools-by-token",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/pools",
+            "fields": [
+              "community_sus_report",
+              "relationships.base_token"
+            ]
+          }
+        ],
+        "notes": [
+          {
+            "code": "MEASURED_IN_POOL",
+            "params": {
+              "name": "NIGHT / SOL",
+              "address": "7JmSkqXzE6Upt4Ax8NxXwYq3nyFMcSNREvB1JjFR4hrs"
+            }
+          }
+        ]
+      },
+      {
+        "ruleId": "gtScoreDetails",
+        "extra": true,
+        "status": "risk",
+        "level": 0.25,
+        "weight": 2,
+        "points": 0.5,
+        "measured": {
+          "lowSubScores": 1,
+          "lowSubscoreBelow": 20,
+          "pool": 57.143,
+          "transaction": 80,
+          "creation": 0,
+          "info": 20,
+          "holders": 62.5
+        },
+        "threshold": "atLeast 1 sub-scores -> 0.25",
+        "step": {
+          "compare": "atLeast",
+          "threshold": 1,
+          "unit": "sub-scores",
+          "level": 0.25
+        },
+        "floor": null,
+        "sources": [
+          {
+            "endpointId": "token-info",
+            "path": "/networks/solana/tokens/7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22/info",
+            "fields": [
+              "gt_score_details"
+            ]
+          }
+        ],
+        "notes": []
+      }
+    ],
+    "configVersion": "2026-12-06.1",
+    "attribution": {
+      "text": "Data provided by CoinGecko",
+      "url": "https://www.coingecko.com"
+    },
+    "disclaimer": "NOT_INVESTMENT_ADVICE"
+  }
+]

@@ -9,6 +9,14 @@ export * from './attribution';
 export * from './solana/address';
 export * from './report/glossary';
 export * from './report/token-check';
-export type { ReportDetails, ReportItem, ReportSummary, SummaryRisk, TokenReport } from './report/report';
+export type {
+  FactMark,
+  ReportDetails,
+  ReportFact,
+  ReportItem,
+  ReportSummary,
+  SummaryRisk,
+  TokenReport,
+} from './report/report';
 export type { RiskBand } from './risk/config';
 export type * from './risk/types';

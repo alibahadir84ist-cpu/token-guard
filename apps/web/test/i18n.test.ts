@@ -20,11 +20,35 @@ function everyString(language: ReportLanguage): string[] {
     text.addressLabel,
     text.addressPlaceholder,
     text.checkButton,
-    text.checking,
-    text.checkingHint(true),
-    text.checkingHint(false),
+    text.examplesLabel,
+    text.nightNote,
     text.limitedModeBanner,
-    text.resultLabel,
+    text.labelTitle,
+    text.exampleStrip('5 Dec 2026, 13:33 UTC'),
+    text.checkedAt('5 Dec 2026, 13:33 UTC'),
+    text.copyAddress,
+    text.copyLink,
+    text.copiedButton,
+    ...Object.values(text.copied),
+    text.copyFailed,
+    text.riskUnknown,
+    text.scoreLabel,
+    text.rowsHint,
+    text.otherSignals,
+    text.legendLabel,
+    ...Object.values(text.marks),
+    ...Object.values(text.meaning),
+    text.checksHeading,
+    text.checksIntro,
+    text.sellingName,
+    text.sellingMeaning,
+    text.loadingLine,
+    text.slowLine,
+    text.rateLimited,
+    text.retryIn(1),
+    text.retryIn(30),
+    text.checkAgain,
+    text.tryAgain,
     ...FAILURES.flatMap((failure) => [text.failure(failure, null), text.failure(failure, 30)]),
   ];
 }
@@ -47,6 +71,38 @@ describe('web page wording', () => {
   it('names limited mode the way the report does', () => {
     expect(UI_TEXT.en.limitedModeBanner).toMatch(/^Limited mode:/);
     expect(UI_TEXT.tr.limitedModeBanner).toMatch(/^Sınırlı mod:/);
+    expect(UI_TEXT.en.slowLine).toMatch(/^Limited mode:/);
+    expect(UI_TEXT.tr.slowLine).toMatch(/^Sınırlı mod:/);
+  });
+
+  it('never attaches a suffix to a number in Turkish', () => {
+    for (const line of everyString('tr')) expect(line).not.toMatch(/\d['’]/);
+  });
+
+  it('never shows a check mark: no risk found is a dash', () => {
+    for (const language of UI_LANGUAGES) for (const line of everyString(language)) expect(line).not.toContain('✓');
+  });
+
+  it('names the label and dates the example in the words the user chose', () => {
+    expect(UI_TEXT.en.labelTitle).toBe('Token Facts');
+    expect(UI_TEXT.tr.labelTitle).toBe('Token Künyesi');
+    expect(UI_TEXT.en.exampleStrip('5 Dec 2026, 13:33 UTC')).toBe('Example, recorded 5 Dec 2026, 13:33 UTC');
+    expect(UI_TEXT.tr.exampleStrip('5 Ara 2026 13:33 UTC')).toBe("Örnek, 5 Ara 2026 13:33 UTC'de kaydedildi");
+    expect(UI_TEXT.en.checkedAt('5 Dec 2026, 13:33 UTC')).toBe('Checked 5 Dec 2026, 13:33 UTC');
+    expect(UI_TEXT.tr.checkedAt('5 Ara 2026 13:33 UTC')).toBe('Kontrol zamanı: 5 Ara 2026 13:33 UTC');
+  });
+
+  it('counts down in whole seconds, with the right English plural', () => {
+    expect(UI_TEXT.en.retryIn(1)).toBe('Try again in 1 second.');
+    expect(UI_TEXT.en.retryIn(30)).toBe('Try again in 30 seconds.');
+    expect(UI_TEXT.tr.retryIn(30)).toBe('30 saniye sonra tekrar dene.');
+  });
+
+  it("explains exit liquidity with the report's own short definition", () => {
+    expect(UI_TEXT.en.meaning.exitLiquidity).toBe(
+      'The most money you could take out of the pools by selling the token.',
+    );
+    expect(UI_TEXT.tr.meaning.exitLiquidity).toBe("Token'ı satarsan havuzlardan çekebileceğin en fazla para.");
   });
 
   it('says how long to wait when the API says so', () => {
@@ -57,6 +113,29 @@ describe('web page wording', () => {
   it('asks for an address when the box is empty', () => {
     expect(UI_TEXT.en.failure('empty', null)).toBe('Paste a token address first.');
     expect(UI_TEXT.tr.failure('empty', null)).toBe('Önce bir token adresi yapıştır.');
+  });
+
+  it.each(UI_LANGUAGES)('says what to do next after a failure the reader can act on (%s)', (language) => {
+    const text = UI_TEXT[language];
+    const nextStep = language === 'en' ? /try again/i : /tekrar dene/i;
+    for (const failure of ['unreachable', 'internal_error', 'not_found', 'bad_request'] as const) {
+      expect(text.failure(failure, null)).toMatch(nextStep);
+    }
+    expect(text.copyFailed).toMatch(language === 'en' ? /copy it yourself:$/ : /kendin kopyala:$/);
+  });
+
+  it('ends the address placeholder with an ellipsis, in the words of the not-a-token message', () => {
+    expect(UI_TEXT.en.addressPlaceholder).toBe("Paste the token's mint address…");
+    expect(UI_TEXT.tr.addressPlaceholder).toBe("Token'ın mint adresini yapıştır…");
+  });
+
+  it('names in words the four characters a Solana address never has: I and l look alike in this font', () => {
+    expect(UI_TEXT.en.failure('invalid_address', null)).toBe(
+      'This does not look like a Solana token address. One has 32 to 44 letters and digits, and no zero, capital O, capital I or small L.',
+    );
+    expect(UI_TEXT.tr.failure('invalid_address', null)).toBe(
+      'Bu bir Solana token adresine benzemiyor. Adres 32-44 harf ve rakamdan oluşur; içinde sıfır, büyük O, büyük I ve küçük L olmaz.',
+    );
   });
 
   it('says when an address is not a token, and what to paste instead', () => {

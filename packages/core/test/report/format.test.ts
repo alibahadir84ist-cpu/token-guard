@@ -37,6 +37,21 @@ describe('report formatter', () => {
     expect(tr.usd(0.0119)).toBe('1 dolardan az');
     expect(en.usd(0.0119)).toBe('less than $1');
     expect(en.usd(0)).toBe('$0');
+    expect(en.usdCompact(0.0119)).toBe('<\u00A0$1');
+    expect(tr.usdCompact(0.0119)).toBe('<\u00A0$1');
+    expect(en.usdCompact(0)).toBe('$0');
+  });
+
+  it('writes compact dollars in each language, rounded down like every dollar figure', () => {
+    expect(en.usdCompact(1_705_516)).toBe('$1.7M');
+    expect(tr.usdCompact(1_705_516)).toBe('$1,7\u00A0Mn');
+    expect(en.usdCompact(1_750_000)).toBe('$1.7M');
+    expect(en.usdCompact(690_531.57)).toBe('$690K');
+    expect(tr.usdCompact(690_531.57)).toBe('$690\u00A0B');
+    expect(en.usdCompact(232_999)).toBe('$232K');
+    // Under a thousand the amount stays in whole dollars, as `usd` writes it.
+    expect(en.usdCompact(999.99)).toBe('$999');
+    expect(en.usdCompact(1.5)).toBe('$1');
   });
 
   it('writes durations in long units', () => {

@@ -22,6 +22,8 @@ export interface ReportFormatter {
   decimal(value: number): string;
   /** Whole dollars, rounded down; between 0 and 1 the glossary's "less than $1". */
   usd(value: number): string;
+  /** Dollars in short form, rounded down: 1,705,516 → "$1,7 Mn" / "$1.7M"; between 0 and 1 "< $1". */
+  usdCompact(value: number): string;
   /** A value already in percent: 37.783 → "%37,8" / "37.8%". */
   percent(value: number): string;
   /** A 0..1 share: 0.378 → "%37,8" / "37.8%". */
@@ -60,6 +62,12 @@ export function reportFormatter(language: ReportLanguage): ReportFormatter {
   const integer = numberFormat({ maximumFractionDigits: 0 });
   const decimal = numberFormat({ maximumFractionDigits: 1 });
   const dollars = numberFormat({ style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+  const compactDollars = numberFormat({
+    style: 'currency',
+    currency: 'USD',
+    notation: 'compact',
+    roundingMode: 'floor',
+  });
   const percent = numberFormat({ style: 'percent', maximumFractionDigits: 1 });
   const wholePercent = numberFormat({ style: 'percent', maximumFractionDigits: 0 });
   const change = numberFormat({ style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' });
@@ -73,6 +81,9 @@ export function reportFormatter(language: ReportLanguage): ReportFormatter {
 
   const usd = (value: number) =>
     value > 0 && value < 1 ? words.lessThanOneDollar : dollars.format(floorTo(value, 0));
+  // Whole dollars first, so an amount under $1,000 stays whole as in `usd`.
+  const usdCompact = (value: number) =>
+    value > 0 && value < 1 ? words.lessThanOneDollarCompact : compactDollars.format(floorTo(value, 0));
 
   const unitValue = (value: number, unitName: ThresholdUnit): string => {
     switch (unitName) {
@@ -99,6 +110,7 @@ export function reportFormatter(language: ReportLanguage): ReportFormatter {
     integer: (value) => integer.format(value),
     decimal: (value) => decimal.format(value),
     usd,
+    usdCompact,
     percent: (value) => percent.format(value / PERCENT),
     share: (value) => percent.format(value),
     wholePercent: (value) => wholePercent.format(value),

@@ -18,6 +18,8 @@ import type { RiskAssessment, RuleId } from '../../src/risk/types';
 import { MINT_ACCOUNT_SOURCE_ID } from '../../src/solana/rpc';
 import {
   NOW,
+  OTHER,
+  coinData,
   hoursAgo,
   mintAccount,
   poolSections,
@@ -106,6 +108,15 @@ const itemOf = (report: TokenReport, ruleId: RuleId) => detailItems(report).find
 const summaryIds = (report: TokenReport) => report.summary.risks.map((r) => r.ruleId);
 
 const pick = (language: ReportLanguage, tr: string, en: string) => (language === 'tr' ? tr : en);
+
+/** Keeps an amount and its word together on a label row. */
+const NBSP = '\u00A0';
+
+/** The volume row of `healthy()`. */
+const HEALTHY_VOLUME_ROW = {
+  en: `$1M${NBSP}volume / $2.5M${NBSP}liquidity`,
+  tr: `hacim${NBSP}$1${NBSP}Mn / likidite${NBSP}$2,5${NBSP}Mn`,
+};
 
 /** One sentence: one terminator, at the very end, and no new sentence started inside. */
 function expectOneSentence(text: string) {
@@ -253,6 +264,14 @@ describe('summary: verdict', () => {
     );
   });
 
+  it.each(REPORT_LANGUAGES)('carries the token line of the label apart from the title (%s)', (language) => {
+    const unnamed = buildReport(nothingKnown(), language);
+    expect(unnamed.token).toBe(REPORT_TEXT[language].unknownToken);
+    expect(unnamed.token).not.toContain(unnamed.address);
+    expect(buildReport(healthy(), language).token).toBe('Test Token (TST)');
+    expect(buildReport(healthy(), language).title).toBe(REPORT_TEXT[language].title('Test Token (TST)'));
+  });
+
   it.each(REPORT_LANGUAGES)('says the risk is unknown when no rule had data, and lists nothing (%s)', (language) => {
     const report = buildReport(nothingKnown(), language);
     expectOneSentence(report.summary.verdict);
@@ -364,6 +383,9 @@ describe('summary: risks in plain words', () => {
       expect(renderReportText(buildReport(assessment, 'tr'))).not.toMatch(/güvenli(?!k)/i);
       expect(renderReportText(buildReport(assessment, 'en'))).not.toMatch(/\bsafe/i);
     }
+    // The label's own wording of the advice too.
+    for (const sentence of Object.values(REPORT_TEXT.tr.summary.labelAdvice)) expect(sentence).not.toMatch(/güvenli(?!k)/i);
+    for (const sentence of Object.values(REPORT_TEXT.en.summary.labelAdvice)) expect(sentence).not.toMatch(/\bsafe/i);
   });
 });
 
@@ -396,13 +418,36 @@ describe('summary: missing data and advice', () => {
   it.each(REPORT_LANGUAGES)('gives one line of guidance for every band, and for an unknown risk (%s)', (language) => {
     const base = healthy();
     expect(base.floorsApplied).toEqual([]);
-    const advice = REPORT_TEXT[language].summary.advice;
+    const { advice, labelAdvice } = REPORT_TEXT[language].summary;
+    const heading = pick(language, 'Ne yapmalısın?', 'What should you do?');
     for (const { band, minScore } of RISK_CONFIG.bands) {
       const report = buildReport({ ...base, score: minScore, band, range: { min: minScore, max: minScore } }, language);
-      expect(report.summary.advice).toEqual({ heading: pick(language, 'Ne yapmalısın?', 'What should you do?'), text: advice[band] });
+      expect(report.summary.advice).toEqual({ heading, text: advice[band], labelText: labelAdvice[band] });
       expectOneSentence(report.summary.advice.text);
+      expectOneSentence(report.summary.advice.labelText);
+      // The CLI keeps the sentence that names the band.
+      expect(renderReportText(report)).toContain(`${heading} ${advice[band]}`);
     }
-    expect(buildReport(nothingKnown(), language).summary.advice.text).toBe(advice.unknown);
+    const unrated = buildReport(nothingKnown(), language).summary.advice;
+    expect(unrated.text).toBe(advice.unknown);
+    expect(unrated.labelText).toBe(labelAdvice.unknown);
+  });
+
+  it.each(REPORT_LANGUAGES)("never repeats the band's name in the label's advice, and points down to the rows (%s)", (language) => {
+    const locale = pick(language, 'tr-TR', 'en-US');
+    const named = [...Object.values(BAND_TEXT[language]), pick(language, 'risk bilinmiyor', 'risk unknown')];
+    const { labelAdvice } = REPORT_TEXT[language].summary;
+    for (const sentence of Object.values(labelAdvice)) {
+      for (const name of named) expect(sentence.toLocaleLowerCase(locale).startsWith(name), sentence).toBe(false);
+      // The label puts its rows below the advice; the CLI puts the risk list above it.
+      expect(sentence).not.toMatch(pick(language, 'yukarı', 'above'));
+      expect(sentence).toMatch(/^\p{Lu}/u);
+      expectOneSentence(sentence);
+    }
+    expect(labelAdvice.low).toBe(pick(language, "Yine de her token'da olduğu gibi kendi araştırmanı yap.", 'Still do your own research, as with any token.'));
+    expect(labelAdvice.high).toBe(
+      pick(language, 'Almadan önce aşağıdaki riskleri tek tek gözden geçir.', 'Go through each risk below before you buy.'),
+    );
   });
 
   it.each(REPORT_LANGUAGES)('says what the strongest floor reason means instead of the band guidance (%s)', (language) => {
@@ -410,8 +455,10 @@ describe('summary: missing data and advice', () => {
     const base = healthy();
     for (const reason of Object.keys(floorAdvice) as Array<keyof typeof floorAdvice>) {
       const floored = { ...base, score: 60, band: 'high' as const, floorsApplied: [{ ruleId: 'exitLiquidity' as const, minScore: 60, reason }] };
-      const text = buildReport(floored, language).summary.advice.text;
+      const { text, labelText } = buildReport(floored, language).summary.advice;
       expect(text).toBe(floorAdvice[reason]);
+      // A floor's sentence names its reason, not the band: the label uses it as it is.
+      expect(labelText).toBe(floorAdvice[reason]);
       expectOneSentence(text);
     }
     // The drained token has two floors: liquidity pulled (80) comes before very new token (50).
@@ -599,13 +646,14 @@ describe('details: unknowns, sources and formats', () => {
   });
 });
 
-describe('demo recordings (fixtures/demo): NIGHT before and after its liquidity was pulled', () => {
-  const load = (name: string): RiskAssessment => {
-    const list: unknown = JSON.parse(readFileSync(new URL(`../../../../fixtures/demo/${name}`, import.meta.url), 'utf8'));
-    if (!Array.isArray(list) || list.length !== 1) throw new Error(`${name}: expected one assessment`);
-    return list[0] as RiskAssessment;
-  };
+/** A saved `assess --json` run from fixtures/demo/ holding one assessment. */
+function load(name: string): RiskAssessment {
+  const list: unknown = JSON.parse(readFileSync(new URL(`../../../../fixtures/demo/${name}`, import.meta.url), 'utf8'));
+  if (!Array.isArray(list) || list.length !== 1) throw new Error(`${name}: expected one assessment`);
+  return list[0] as RiskAssessment;
+}
 
+describe('demo recordings (fixtures/demo): NIGHT before and after its liquidity was pulled', () => {
   it('13:21, pro mode: high risk, with missing data called out', () => {
     const { summary } = buildReport(load('night-before-1321-pro.json'), 'tr');
     expect(summary.verdict).toBe('Midnight (NIGHT) yüksek risk olarak değerlendirildi (skor 62/100): çok yeni token.');
@@ -630,5 +678,264 @@ describe('demo recordings (fixtures/demo): NIGHT before and after its liquidity 
     expect(summary.risks[0]?.text).toBe(
       'Exit liquidity: less than $1 (the most money you could take out of the pools by selling the token).',
     );
+  });
+});
+
+describe('label rows (ReportItem.fact) and the confidence note', () => {
+  const factsOf = (report: TokenReport) => new Map(detailItems(report).map((item) => [item.ruleId, item.fact]));
+
+  /** The parts of a row the label shows before it is opened. */
+  const rowOf = (report: TokenReport, ruleId: RuleId) => {
+    const fact = factsOf(report).get(ruleId);
+    return fact && { name: fact.name, value: fact.value, mark: fact.mark, floorNote: fact.floorNote };
+  };
+
+  /** USDC-like: open authorities on a verified stablecoin are info, not risk. */
+  const issuerControlled = () =>
+    assess({
+      tokenInfo: tokenInfo({
+        coingecko_coin_id: 'usd-coin',
+        gt_verified: true,
+        mint_authority: 'yes',
+        freeze_authority: 'yes',
+      }),
+      coinData: coinData(['Stablecoins', 'USD Stablecoin', 'Solana Ecosystem']),
+    });
+
+  it('words NIGHT at 13:33 (pro mode) as label rows', () => {
+    const report = buildReport(load('night-after-1333-pro.json'), 'en');
+    const row = (ruleId: RuleId) => rowOf(report, ruleId);
+    expect(row('exitLiquidity')).toEqual({
+      name: 'Exit liquidity',
+      value: 'less than $1',
+      mark: 'severe',
+      floorNote: 'Score at least 80: liquidity pulled.',
+    });
+    expect(row('poolAge')).toEqual({
+      name: 'Token age',
+      value: 'at least 4.7 hours',
+      mark: 'severe',
+      floorNote: 'Score at least 50: very new token.',
+    });
+    expect(row('holderConcentration')).toEqual({ name: 'Top 10 wallets', value: '100%', mark: 'severe', floorNote: null });
+    expect(row('mintAuthority')).toEqual({ name: 'Minting right', value: 'unknown', mark: 'unknown', floorNote: null });
+    expect(row('freezeAuthority')).toEqual({ name: 'Freezing right', value: 'unknown', mark: 'unknown', floorNote: null });
+    expect(row('sellPressurePools')).toEqual({
+      name: 'Sells, last 24 hours',
+      value: '15.3%',
+      mark: 'clear',
+      floorNote: null,
+    });
+    expect(row('sellPressureTrades')).toEqual({
+      name: 'Sells, recent trades',
+      value: '49.9%',
+      mark: 'clear',
+      floorNote: null,
+    });
+    expect(row('volumeToLiquidity')).toEqual({
+      name: 'Volume vs. exit liquidity',
+      value: `$1.7M${NBSP}volume / <${NBSP}$1${NBSP}liquidity`,
+      mark: 'severe',
+      floorNote: null,
+    });
+    expect(row('priceChange24h')).toEqual({ name: '24h price change', value: '-6.8%', mark: 'clear', floorNote: null });
+    expect(row('gtScore')).toEqual({
+      name: 'GeckoTerminal trust score',
+      value: '63.6/100',
+      mark: 'caution',
+      floorNote: null,
+    });
+    expect(row('communityReports')).toEqual({ name: 'Community reports', value: '0', mark: 'clear', floorNote: null });
+    expect(row('gtScoreDetails')).toEqual({
+      name: 'Low GeckoTerminal sub-scores',
+      value: 'creation 0',
+      mark: 'caution',
+      floorNote: null,
+    });
+
+    const exit = factsOf(report).get('exitLiquidity');
+    expect(exit?.statement).toBe('Exit liquidity: less than $1.');
+    expect(exit?.source).toBe(
+      'top-pools-by-token (relationships.base_token, relationships.quote_token, reserve_in_usd) + pools-multi (base_token_liquidity_usd, quote_token_liquidity_usd)',
+    );
+    expect(exit?.rule).toBe('exitLiquidity');
+    expect(factsOf(report).get('mintAuthority')?.statement).toBe('Mint authority: unknown (the field was empty).');
+    expect(factsOf(report).get('holderConcentration')?.threshold).toBe('80% or more');
+    expect(factsOf(report).get('sellPressurePools')?.threshold).toBeNull();
+  });
+
+  it('words the same rows in Turkish', () => {
+    const report = buildReport(load('night-after-1333-pro.json'), 'tr');
+    expect(rowOf(report, 'exitLiquidity')).toEqual({
+      name: 'Çıkış likiditesi',
+      value: '1 dolardan az',
+      mark: 'severe',
+      floorNote: 'Skor en az 80: likidite çekilmiş.',
+    });
+    expect(rowOf(report, 'poolAge')).toEqual({
+      name: 'Token yaşı',
+      value: 'en az 4,7 saat',
+      mark: 'severe',
+      floorNote: 'Skor en az 50: çok yeni token.',
+    });
+    expect(rowOf(report, 'holderConcentration')?.value).toBe('%100');
+    expect(rowOf(report, 'mintAuthority')?.value).toBe('bilinmiyor');
+    expect(rowOf(report, 'volumeToLiquidity')?.value).toBe(`hacim${NBSP}$1,7${NBSP}Mn / likidite${NBSP}<${NBSP}$1`);
+    expect(factsOf(report).get('holderConcentration')?.threshold).toBe('%80 ve üzeri');
+  });
+
+  it('words NIGHT on 6 Dec (pro key and Solana RPC: every rule had data) as label rows', () => {
+    const assessment = load('night-after-dec06-0921-pro.json');
+    expect(assessment.confidence).toBe(1);
+    const report = buildReport(assessment, 'en');
+    const row = (ruleId: RuleId) => rowOf(report, ruleId);
+    expect(row('exitLiquidity')).toEqual({
+      name: 'Exit liquidity',
+      value: 'less than $1',
+      mark: 'severe',
+      floorNote: 'Score at least 80: liquidity pulled.',
+    });
+    expect(row('mintAuthority')).toEqual({ name: 'Minting right', value: 'closed', mark: 'clear', floorNote: null });
+    expect(row('freezeAuthority')).toEqual({ name: 'Freezing right', value: 'closed', mark: 'clear', floorNote: null });
+    expect(factsOf(report).get('mintAuthority')?.source).toBe('Solana RPC (mint account) (mintAuthority)');
+    expect(row('volumeToLiquidity')?.value).toBe(`$690K${NBSP}volume / <${NBSP}$1${NBSP}liquidity`);
+    expect(report.summary.advice.labelText).toBe("Liquidity has been pulled: if you buy, you most likely won't be able to sell.");
+    expect(report.details.confidenceNote).toBe('Share of the check that could be run: 100%.');
+  });
+
+  it('shows volume and exit liquidity as two compact amounts for every token, never a bare ratio', () => {
+    // Liquidity well above a dollar: the same two amounts, where the ratio alone used to stand.
+    const en = rowOf(buildReport(healthy(), 'en'), 'volumeToLiquidity');
+    const tr = rowOf(buildReport(healthy(), 'tr'), 'volumeToLiquidity');
+    expect(en?.value).toBe(HEALTHY_VOLUME_ROW.en);
+    expect(tr?.value).toBe(HEALTHY_VOLUME_ROW.tr);
+    // The ratio stays in the sentence, next to the full amounts.
+    expect(factsOf(buildReport(healthy(), 'en')).get('volumeToLiquidity')?.statement).toMatch(/× the liquidity\)\.$/);
+    // An unknown rule says so, as every row does: no amount is guessed.
+    expect(rowOf(buildReport(withoutPools(), 'en'), 'volumeToLiquidity')?.value).toBe('unknown');
+  });
+
+  it('names the technical term behind a plain row name: the same English term in both languages', () => {
+    for (const language of REPORT_LANGUAGES) {
+      const facts = factsOf(buildReport(load('night-after-dec06-0921-pro.json'), language));
+      expect(facts.get('mintAuthority')?.term).toBe('mint authority');
+      expect(facts.get('freezeAuthority')?.term).toBe('freeze authority');
+      for (const [ruleId, fact] of facts) {
+        if (ruleId !== 'mintAuthority' && ruleId !== 'freezeAuthority') expect(fact.term, ruleId).toBeNull();
+      }
+    }
+  });
+
+  it('holds the parts of text and trace: both stay as they were', () => {
+    const assessments = [
+      ...samples(),
+      issuerControlled(),
+      load('night-before-1321-pro.json'),
+      load('night-after-1323-limited.json'),
+      load('night-after-1333-pro.json'),
+    ];
+    for (const assessment of assessments) {
+      for (const language of REPORT_LANGUAGES) {
+        const words = REPORT_TEXT[language];
+        for (const item of detailItems(buildReport(assessment, language))) {
+          const { fact } = item;
+          const finding = assessment.findings.find((f) => f.ruleId === item.ruleId);
+          expect(fact.rule).toBe(item.ruleId);
+          expect(fact.name).toBe(words.factName[item.ruleId]);
+          expect(fact.statement).toMatch(/[.!?]$/);
+          expect(item.text.startsWith(fact.statement.slice(0, -1))).toBe(true);
+          if (fact.floorNote === null) expect(item.text).toBe(fact.statement);
+          expect(fact.floorNote !== null).toBe(finding?.floor?.triggered === true);
+          expect(item.trace).toBe(words.trace({ sources: fact.source, rule: fact.rule, threshold: fact.threshold }));
+          if (item.status === 'unknown') expect([fact.value, fact.mark]).toEqual([words.unknownWord, 'unknown']);
+        }
+      }
+    }
+  });
+
+  it('marks a risk severe from a triggered floor or config.facts.severeLevel, caution below it', () => {
+    expect(RISK_CONFIG.facts.severeLevel).toBe(0.75);
+    const markAt = (level: number) =>
+      rowOf(buildReport(withLevels({ holderConcentration: level }), 'en'), 'holderConcentration')?.mark;
+    expect(markAt(0.5)).toBe('caution');
+    expect(markAt(0.75)).toBe('severe');
+    expect(markAt(0)).toBe('clear');
+
+    // The level is read from the config the report is built with; floors stay severe whatever it says.
+    const strict = buildReport(load('night-after-1333-pro.json'), 'en', {
+      ...RISK_CONFIG,
+      facts: { severeLevel: 1.01 },
+    });
+    expect(rowOf(strict, 'holderConcentration')?.mark).toBe('caution');
+    expect(rowOf(strict, 'volumeToLiquidity')?.mark).toBe('caution');
+    expect(rowOf(strict, 'exitLiquidity')?.mark).toBe('severe');
+    expect(rowOf(strict, 'poolAge')?.mark).toBe('severe');
+  });
+
+  it('never marks an unknown rule by the floor it could impose', () => {
+    const exit = rowOf(buildReport(nothingKnown(), 'en'), 'exitLiquidity');
+    expect(exit).toEqual({ name: 'Exit liquidity', value: 'unknown', mark: 'unknown', floorNote: null });
+  });
+
+  it('marks open authorities on an issuer-controlled token as info, with their value', () => {
+    const report = buildReport(issuerControlled(), 'en');
+    expect(rowOf(report, 'mintAuthority')).toEqual({
+      name: 'Minting right',
+      value: 'open',
+      mark: 'info',
+      floorNote: null,
+    });
+    expect(rowOf(buildReport(healthy(), 'tr'), 'freezeAuthority')?.value).toBe('kapalı');
+  });
+
+  it.each(REPORT_LANGUAGES)('names a missing exit by its kind instead of a dollar figure (%s)', (language) => {
+    const values = REPORT_TEXT[language].factValues;
+    const exitOf = (assessment: RiskAssessment) => rowOf(buildReport(assessment, language), 'exitLiquidity');
+    expect(exitOf(withoutPools())).toMatchObject({ value: values.noPools, mark: 'severe' });
+    expect(exitOf(assess(poolSections([{ address: 'P1', pair: OTHER }])))).toMatchObject({
+      value: values.noTrustedExit,
+      mark: 'severe',
+    });
+    expect(exitOf(assess(poolSections([{ address: 'P1', volume: '0' }])))).toMatchObject({
+      value: values.noActiveExit,
+      mark: 'severe',
+    });
+    expect(exitOf(drained())?.value).toBe(pick(language, '1 dolardan az', 'less than $1'));
+    expect(exitOf(healthy())).toMatchObject({ value: pick(language, '$2.500.000', '$2,500,000'), mark: 'clear' });
+  });
+
+  it.each(REPORT_LANGUAGES)('explains confidence, and the range only when the score line shows one (%s)', (language) => {
+    const complete = buildReport(healthy(), language).details.confidenceNote;
+    const partial = buildReport(assess({ tokenTrades: unavailable('token-trades', 'rate_limited') }), language).details
+      .confidenceNote;
+    expect(complete).toBe(pick(language, 'Yapılabilen kontrol payı: %100.', 'Share of the check that could be run: 100%.'));
+    expect(partial).toBe(
+      pick(
+        language,
+        'Yapılabilen kontrol payı: %95. Eksik verilere göre skor şu aralıkta olabilir: 0-5.',
+        'Share of the check that could be run: 95%. Depending on the missing data, the score could be anywhere from 0 to 5.',
+      ),
+    );
+  });
+
+  it('never attaches a suffix to a number in Turkish row values, floor notes or the confidence note', () => {
+    const assessments = [...samples(), issuerControlled(), load('night-after-1333-pro.json')];
+    for (const assessment of assessments) {
+      const report = buildReport(assessment, 'tr');
+      const texts = [
+        report.details.confidenceNote,
+        ...detailItems(report).flatMap(({ fact }) => [fact.value, fact.floorNote ?? '']),
+      ];
+      for (const text of texts) expect(text).not.toMatch(/\d['’]/);
+    }
+  });
+});
+
+describe('label row names', () => {
+  it.each(REPORT_LANGUAGES)('name the authorities with the words the summary uses for them (%s)', (language) => {
+    const words = REPORT_TEXT[language];
+    for (const rule of ['mintAuthority', 'freezeAuthority'] as const) {
+      expect(words.topic[rule]).toContain(words.factName[rule].toLocaleLowerCase(language));
+    }
   });
 });

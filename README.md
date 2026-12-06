@@ -11,7 +11,25 @@ A security assistant for Solana tokens. You enter a token address. The app compu
 - **Exit liquidity, not headline liquidity.** Only the trusted side of a pool counts (SOL, USDC, USDT and liquid staking SOL), and only pools traded in the last 24 hours, so wash-traded and stale pools cannot make a token look safer.
 - **Honest about missing data.** Missing data is shown as "unknown" with a confidence and a min-max range; it never makes a token look safer.
 - **Mint and freeze authority from the chain.** When CoinGecko leaves them empty, they are read from the token's mint account over Solana RPC.
-- **A simple web page.** Paste an address and get the summary card; open "Details" for every source, rule and threshold. It starts in Turkish for a browser set to Turkish and in English otherwise, and switches language without a new check.
+- **A simple web page.** Paste an address and get a "Token Facts" label: the verdict and score, then one row per finding with its mark; open a row for what it means and its source, rule and threshold. A first visit shows a recorded example (NIGHT, after its liquidity was pulled), and `?t=<address>` links straight to a check. It starts in Turkish for a browser set to Turkish and in English otherwise, and switches language without a new check.
+
+## Screenshots
+
+**The recorded example.** A first visit shows this check of NIGHT, made a day after its liquidity was pulled, before you check anything yourself.
+
+![Token Guard on a desktop screen with the recorded NIGHT example: very high risk, 80 out of 100. Exit liquidity is less than $1, the top 10 wallets hold 100% of the supply, and the volume row reads $690K volume against less than $1 of liquidity.](docs/screenshots/desktop-night.png)
+
+**A live check.** Bonk, checked through the API: low risk, with the figure and the mark of every row.
+
+![The Token Facts label for Bonk on a desktop screen: low risk, 19 out of 100. Exit liquidity is $230,461 and the top 10 wallets hold 40.8%, both marked as risk signs; minting and freezing rights are closed.](docs/screenshots/desktop-bonk.png)
+
+**On a phone.** The same NIGHT label at 390 px wide.
+
+<img src="docs/screenshots/mobile-night.png" width="320" alt="The NIGHT label on a 390 px phone screen, from the example strip to the CoinGecko attribution and the disclaimer. The volume row wraps after the slash.">
+
+**In Turkish, with a row open.** "Basma yetkisi (mint authority)" opens to what it means, the finding in a sentence, and its source: the token's mint account, read over Solana RPC.
+
+![The Turkish page, Token Künyesi, with the NIGHT example. The minting right row is open and names its source, Solana RPC (mint account).](docs/screenshots/tr-night.png)
 
 ## Status
 
@@ -28,7 +46,7 @@ npm run check               # lint + typecheck + test
 npm run assess -- <solana-token-address>   # findings and their sources (developer view)
 npm run report -- <solana-token-address>   # Turkish and English report summary
 npm run report -- <solana-token-address> --details   # full report with sources, rules and thresholds
-npm run report -- --from=fixtures/demo/night-after-1333-pro.json   # saved demo, without calling the API
+npm run report -- --from=fixtures/demo/night-after-dec06-0921-pro.json   # saved demo, without calling the API
 ```
 
 Web page (two terminals):
@@ -38,7 +56,7 @@ npm run dev -w @token-guard/api   # API on http://localhost:8787; reads .env, th
 npm run dev -w @token-guard/web   # open http://localhost:5173; /api requests go to the API
 ```
 
-It also runs without a key. In that case **limited mode** kicks in, and every output says so clearly. To try limited mode while a key is in `.env`, start the API with `FORCE_LIMITED_MODE=1` (for example `FORCE_LIMITED_MODE=1 npm run dev -w @token-guard/api` in bash).
+It also runs without a key. In that case **limited mode** kicks in, and every output says so clearly. Limited mode is slow, about 45 seconds a check, because the keyless public API allows only about 4 calls a minute per IP, so the client spaces its calls 15 seconds apart. To try limited mode while a key is in `.env`, start the API with `FORCE_LIMITED_MODE=1` (for example `FORCE_LIMITED_MODE=1 npm run dev -w @token-guard/api` in bash).
 
 `SOLANA_RPC_URL` is optional, but recommended. Each check first reads the address's mint account over Solana RPC: a wallet or program address is turned away with a clear message, and a mint or freeze authority that CoinGecko leaves empty is read from it. Without it, such an authority stays "unknown". Provider URLs can contain a key, so this value is treated as a secret too.
 

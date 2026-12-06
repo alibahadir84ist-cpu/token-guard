@@ -220,8 +220,13 @@ export interface ReportWording {
     /** Every risk found was technical and changes nothing: the details list them. */
     onlyMinorRisks: string;
     adviceHeading: string;
-    /** Safety guidance by band, never investment advice and never "safe". */
+    /** Safety guidance by band, never investment advice and never "safe". It follows the risk list. */
     advice: Readonly<Record<RiskBand | 'unknown', string>>;
+    /**
+     * The band's guidance where the band is shown right above it and the findings below it (the web
+     * label): it never repeats the band's name, and it points down to the rows, not up.
+     */
+    labelAdvice: Readonly<Record<RiskBand | 'unknown', string>>;
     /**
      * Guidance for the strongest floor reason, used instead of the band's: what the reason means
      * for someone about to buy, in one short factual sentence.
@@ -255,6 +260,8 @@ export interface ReportWording {
   dataTime: (time: string) => string;
   disclaimer: string;
   lessThanOneDollar: string;
+  /** The same in compact figures, where an amount is written as "$1.7M". */
+  lessThanOneDollarCompact: string;
   units: {
     ratio: (value: string) => string;
     points: (value: string) => string;
@@ -264,6 +271,31 @@ export interface ReportWording {
   ruleName: Readonly<Record<RuleId, string>>;
   rules: RuleWording;
   summaryRules: SummaryRuleWording;
+  /** Short row names for the label (the web page's "Token Facts"); the details keep `ruleName`. */
+  factName: Readonly<Record<RuleId, string>>;
+  /**
+   * The technical term behind a plain row name, where one exists: the English term wallets and
+   * explorers show, in both languages. The opened row and "What we check" put it in parentheses.
+   */
+  factTerm: Readonly<Partial<Record<RuleId, string>>>;
+  /** A label row's figure in words, where it is more than one formatted number. */
+  factValues: {
+    atLeast: (value: string) => string;
+    noPools: string;
+    noTrustedExit: string;
+    noActiveExit: string;
+    authority: (open: boolean) => string;
+    /** Both compact amounts, always: next to an exit liquidity under a dollar a ratio means nothing. */
+    volumeAndLiquidity: (volume: string, liquidity: string) => string;
+    outOf100: (score: string) => string;
+    noLowSubScores: string;
+  };
+  /** A triggered floor as a sentence of its own, for the label: "Score at least 80: liquidity pulled." */
+  factFloorNote: (reason: string, minScore: string) => string;
+  /** Names of a label row's source, rule and threshold. */
+  factLabels: { source: string; rule: string; threshold: string };
+  /** Confidence, and the range when it is shown, in plain sentences for the line under the label. */
+  confidenceNote: (parts: { confidence: string; range: { min: string; max: string } | null }) => string;
 }
 
 const plural = (count: number, one: string, other: string) => (count === 1 ? one : other);
@@ -290,6 +322,13 @@ const TR: ReportWording = {
       moderate: 'Orta risk: almadan önce yukarıdaki noktalara bak ve kendi araştırmanı yap.',
       low: "Düşük risk: yine de her token'da olduğu gibi kendi araştırmanı yap.",
       unknown: 'Risk bilinmiyor: veri alınamadığı için bir şey söylenemiyor; daha sonra yeniden dene.',
+    },
+    labelAdvice: {
+      critical: "Bu token'ı almadan önce iki kez düşün.",
+      high: 'Almadan önce aşağıdaki riskleri tek tek gözden geçir.',
+      moderate: 'Almadan önce aşağıdaki noktalara bak ve kendi araştırmanı yap.',
+      low: "Yine de her token'da olduğu gibi kendi araştırmanı yap.",
+      unknown: 'Veri alınamadığı için bir şey söylenemiyor; daha sonra yeniden dene.',
     },
     floorAdvice: {
       LIQUIDITY_PULLED: 'Likidite çekilmiş: alırsan büyük ihtimalle satamazsın.',
@@ -351,6 +390,7 @@ const TR: ReportWording = {
   dataTime: (time) => `Veri zamanı: ${time}`,
   disclaimer: DISCLAIMER_TEXT.tr,
   lessThanOneDollar: '1 dolardan az',
+  lessThanOneDollarCompact: '<\u00A0$1',
   units: {
     ratio: (value) => `${value} kat`,
     points: (value) => `${value} puan`,
@@ -469,6 +509,37 @@ const TR: ReportWording = {
     communityReports: (count) => `Kullanıcıların şüpheli bildirimi: ${count}`,
     gtScoreDetails: (lowOnes) => `GeckoTerminal'in düşük alt puanları: ${lowOnes}`,
   },
+  factName: {
+    exitLiquidity: 'Çıkış likiditesi',
+    poolAge: 'Token yaşı',
+    mintAuthority: 'Basma yetkisi',
+    freezeAuthority: 'Dondurma yetkisi',
+    holderConcentration: 'En büyük 10 cüzdan',
+    sellPressureTrades: 'Satışlar, son işlemler',
+    sellPressurePools: 'Satışlar, son 24 saat',
+    volumeToLiquidity: 'Hacim ve çıkış likiditesi',
+    priceChange24h: '24 saatlik fiyat değişimi',
+    gtScore: 'GeckoTerminal güven skoru',
+    communityReports: 'Topluluk bildirimleri',
+    gtScoreDetails: 'Düşük GeckoTerminal alt puanları',
+  },
+  factTerm: { mintAuthority: 'mint authority', freezeAuthority: 'freeze authority' },
+  factValues: {
+    atLeast: (value) => `en az ${value}`,
+    noPools: 'havuz bulunamadı',
+    noTrustedExit: 'SOL ya da USDC havuzu yok',
+    noActiveExit: '24 saatte işlem yok',
+    authority: (open) => (open ? 'açık' : 'kapalı'),
+    // No space breaks inside an amount and its word: a narrow row wraps at the slash.
+    volumeAndLiquidity: (volume, liquidity) => `hacim\u00A0${volume} / likidite\u00A0${liquidity}`,
+    outOf100: (score) => `${score}/100`,
+    noLowSubScores: 'yok',
+  },
+  factFloorNote: (reason, minScore) => `Skor en az ${minScore}: ${reason}.`,
+  factLabels: { source: 'Kaynak', rule: 'Kural', threshold: 'Eşik' },
+  confidenceNote: ({ confidence, range }) =>
+    `Yapılabilen kontrol payı: ${confidence}.` +
+    (range ? ` Eksik verilere göre skor şu aralıkta olabilir: ${range.min}-${range.max}.` : ''),
 };
 
 const EN: ReportWording = {
@@ -493,6 +564,13 @@ const EN: ReportWording = {
       moderate: 'Moderate risk: look at the points above and do your own research before you buy.',
       low: 'Low risk: still do your own research, as with any token.',
       unknown: 'Risk unknown: no data could be fetched, so nothing can be said yet; try again later.',
+    },
+    labelAdvice: {
+      critical: 'Think twice before buying this token.',
+      high: 'Go through each risk below before you buy.',
+      moderate: 'Look at the points below and do your own research before you buy.',
+      low: 'Still do your own research, as with any token.',
+      unknown: 'No data could be fetched, so nothing can be said yet; try again later.',
     },
     floorAdvice: {
       LIQUIDITY_PULLED: "Liquidity has been pulled: if you buy, you most likely won't be able to sell.",
@@ -552,6 +630,7 @@ const EN: ReportWording = {
   dataTime: (time) => `Data time: ${time}`,
   disclaimer: DISCLAIMER_TEXT.en,
   lessThanOneDollar: 'less than $1',
+  lessThanOneDollarCompact: '<\u00A0$1',
   units: {
     ratio: (value) => `${value}×`,
     points: (value) => `${value} points`,
@@ -659,6 +738,38 @@ const EN: ReportWording = {
     communityReports: (count) => `Suspicious reports from users: ${count}`,
     gtScoreDetails: (lowOnes) => `Low GeckoTerminal sub-scores: ${lowOnes}`,
   },
+  factName: {
+    exitLiquidity: 'Exit liquidity',
+    poolAge: 'Token age',
+    // The summary's own plain words (topic), so the label never names one thing two ways.
+    mintAuthority: 'Minting right',
+    freezeAuthority: 'Freezing right',
+    holderConcentration: 'Top 10 wallets',
+    sellPressureTrades: 'Sells, recent trades',
+    sellPressurePools: 'Sells, last 24 hours',
+    volumeToLiquidity: 'Volume vs. exit liquidity',
+    priceChange24h: '24h price change',
+    gtScore: 'GeckoTerminal trust score',
+    communityReports: 'Community reports',
+    gtScoreDetails: 'Low GeckoTerminal sub-scores',
+  },
+  factTerm: { mintAuthority: 'mint authority', freezeAuthority: 'freeze authority' },
+  factValues: {
+    atLeast: (value) => `at least ${value}`,
+    noPools: 'no pools found',
+    noTrustedExit: 'no SOL or USDC pool',
+    noActiveExit: 'no trades in 24 hours',
+    authority: (open) => (open ? 'open' : 'closed'),
+    // No space breaks inside an amount and its word: a narrow row wraps at the slash.
+    volumeAndLiquidity: (volume, liquidity) => `${volume}\u00A0volume / ${liquidity}\u00A0liquidity`,
+    outOf100: (score) => `${score}/100`,
+    noLowSubScores: 'none',
+  },
+  factFloorNote: (reason, minScore) => `Score at least ${minScore}: ${reason}.`,
+  factLabels: { source: 'Source', rule: 'Rule', threshold: 'Threshold' },
+  confidenceNote: ({ confidence, range }) =>
+    `Share of the check that could be run: ${confidence}.` +
+    (range ? ` Depending on the missing data, the score could be anywhere from ${range.min} to ${range.max}.` : ''),
 };
 
 export const REPORT_TEXT: Readonly<Record<ReportLanguage, ReportWording>> = { tr: TR, en: EN };

@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.0",
+    "@fontsource/fragment-mono": "^5.3.0",
     "@token-guard/core": "^0.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

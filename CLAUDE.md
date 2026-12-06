@@ -14,7 +14,7 @@ Token Guard is a security assistant for Solana tokens. The user enters a Solana 
 
 1. **packages/core**: CoinGecko client, risk engine and report generator. The API server uses this package.
 2. **apps/api**: A small Express server (`GET /api/health`, `GET /api/check/:address`). The web page sends the address here, and the server calls core. The CoinGecko key and the Solana RPC URL live **only here**.
-3. **apps/web**: A simple web page with Vite + React. It has an address box, a report card and a TR/EN switch. A Solana wallet will also be connected (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter), and every SPL token in the wallet will be scanned in one go. The web page **never** goes to CoinGecko directly; it imports only `@token-guard/core/browser`.
+3. **apps/web**: A simple web page with Vite + React. It has an address box, example chips, a "Token Facts" label ("Token Künyesi") and a TR/EN switch. A Solana wallet will also be connected (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter), and every SPL token in the wallet will be scanned in one go. The web page **never** goes to CoinGecko directly; it imports only `@token-guard/core/browser`.
 
 ## Folder structure
 
@@ -23,6 +23,7 @@ token-guard/
 ├─ CLAUDE.md
 ├─ README.md
 ├─ docs/endpoints.md            # signal → endpoint → field map (source of truth for data)
+├─ docs/screenshots/            # the web page at 1280 px and 390 px, used in the README
 ├─ package.json                 # npm workspaces: packages/*, apps/*
 ├─ tsconfig.base.json           # shared strict TS settings
 ├─ eslint.config.js             # ESLint 10 flat config (+ react-hooks for apps/web)
@@ -42,7 +43,7 @@ token-guard/
 │  ├─ src/attribution.ts        # "Data provided by CoinGecko" + link
 │  ├─ src/report/glossary.ts    # ALL user-facing TR/EN report wording (bands, rules, unknown reasons, lines)
 │  ├─ src/report/format.ts      # Intl number/time formats per language; lower bounds rounded down
-│  ├─ src/report/report.ts      # buildReport(assessment, lang) -> TokenReport { summary, details }; renderReportText()
+│  ├─ src/report/report.ts      # buildReport(assessment, lang) -> TokenReport { token, summary, details }; each item's label row (ReportItem.fact); renderReportText()
 │  ├─ src/report/token-check.ts # toTokenCheck(assessment) -> TokenCheck: headline figures + the report in TR and EN (the API's answer)
 │  ├─ src/check.ts              # checkToken(client, address, { solanaRpc }): mint account first (NotATokenError), snapshot -> assessment -> TokenCheck
 │  ├─ src/api-contract.ts       # JSON shapes shared by apps/api and apps/web (error codes, health)
@@ -52,7 +53,9 @@ token-guard/
 │  ├─ scripts/report.ts         # prints TR/EN reports, live or from saved `assess --json` output
 │  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/, test/solana/
 ├─ apps/api/                    # Express: src/app.ts (routes, tokenChecker), rate-limit.ts, settings.ts, errors.ts, server.ts; test/
-└─ apps/web/                    # Vite + React: src/App.tsx, ReportCard.tsx, api.ts, i18n.ts (page wording EN/TR), styles.css; test/
+└─ apps/web/                    # Vite + React: src/App.tsx (page, states, ?t= links), FactsLabel.tsx (the label), LabelStates.tsx (loading frame, notices),
+                                #   RiskMark.tsx, facts.ts (row order, marks, UTC time), share.ts (?t=, short address), example.ts (recorded NIGHT),
+                                #   api.ts, i18n.ts (page wording EN/TR), styles.css; test/
 ```
 
 ## Commands (from the repo root)
@@ -96,6 +99,7 @@ token-guard/
     - trusted-pair pools exist but none is active: `NO_ACTIVE_EXIT` ("no trades in the last 24 hours").
 - **Sell pressure:** If the window of the recent trades is shorter than 1 hour (`sellPressureTrades.shortWindow`), the main source is the 24h counts of the pools. Recent trades only support (weight 1). The window length is always shown in the report.
 - **Age floor:** A token younger than 1 day gets at least 50 points, a token younger than 7 days at least 30 points (`poolAge.ageFloors`). Reason code `VERY_NEW_TOKEN` ("very new token"). Every floor is reported with a reason code (`floorsApplied[].reason`).
+- **Row marks on the label** (`facts.severeLevel`, 0.75; they never change a score): a risk is a strong sign (✕) when it triggers a floor or its level reaches `severeLevel`, otherwise a risk sign (!); unknown is ?, a note is i, and no risk found is a dash, never ✓.
 - **Is it a token?** With `SOLANA_RPC_URL` set, `checkToken` reads the mint account before any CoinGecko call. No account, or an account that is not an SPL Token or Token-2022 mint (a wallet, a program, a token account), throws `NotATokenError` and nothing is checked. Any other RPC failure (rate limit, network) leaves the question open and the check goes on. The account read is passed to the snapshot, so it is read once per check.
 - **Mint and freeze authority:** CoinGecko's `"yes"` / `"no"` answer is used first. If CoinGecko leaves the field empty and `SOLANA_RPC_URL` is set, the mint account is read from Solana RPC (`getAccountInfo`, jsonParsed; SPL Token and Token-2022). `null` means the authority was removed (closed). The source is written in the report as "Solana RPC (mint account)" (note code `AUTHORITY_FROM_RPC`). If neither source has it, the report says "unknown"; it is never taken as closed.
 
@@ -115,7 +119,7 @@ token-guard/
 - Requests are cached: the same request is kept for `coingecko.cacheTtlSeconds` (**60 s**, in `config.ts`), and identical concurrent requests are merged into one.
 - The rate limit is respected on the client side: `COINGECKO_RATE_LIMIT_PER_MIN` when it is set, otherwise `coingecko.rateLimitPerMinute` in `config.ts` (pro **400**, under the Analyst plan's 500 a minute; keyless 30, which the client caps to the measured 4). The API server's startup line says which one applies. On a 429, `Retry-After` is honoured and the request is retried once. If the header is 0 or invalid, the client waits 2 s in pro mode and 60 s in keyless mode.
 - Endpoints and fields are **never guessed**. If a new field is needed, it is first verified in the documentation: fetch the endpoint page with `.md` appended (e.g. `https://docs.coingecko.com/reference/token-info-contract-address.md`) or search the docs MCP (`https://docs.coingecko.com/mcp`, tool name **`search_coingecko_api`**). Then update [docs/endpoints.md](docs/endpoints.md).
-- **Keyless development mode = "limited mode":** If `COINGECKO_API_KEY` is empty, or `FORCE_LIMITED_MODE=1` is set (to try limited mode without touching `.env`), the client uses `https://api.geckoterminal.com/api/v2` for onchain and `https://api.coingecko.com/api/v3` for coin data. Analyst+ endpoints are not called in this mode; they are reported as `requires_api_key`. This mode **never kicks in silently**: the scripts and the API server warn at startup and name the cause, and `RiskAssessment.limitedMode.active` is true. The public API's per-IP limit was measured: requests are slowed to 4 a minute (15 s apart) and the pool scan is limited to 3 pages ([docs/endpoints.md](docs/endpoints.md), Note 3). **The UI and the report must show it clearly as "limited mode"**: the report has its lines, and the web page shows a banner from `/api/health` before any check, as well as the report's lines in the card.
+- **Keyless development mode = "limited mode":** If `COINGECKO_API_KEY` is empty, or `FORCE_LIMITED_MODE=1` is set (to try limited mode without touching `.env`), the client uses `https://api.geckoterminal.com/api/v2` for onchain and `https://api.coingecko.com/api/v3` for coin data. Analyst+ endpoints are not called in this mode; they are reported as `requires_api_key`. This mode **never kicks in silently**: the scripts and the API server warn at startup and name the cause, and `RiskAssessment.limitedMode.active` is true. The public API's per-IP limit was measured: requests are slowed to 4 a minute (15 s apart) and the pool scan is limited to 3 pages ([docs/endpoints.md](docs/endpoints.md), Note 3). **The UI and the report must show it clearly as "limited mode"**: the report has its lines, and the web page shows a banner from `/api/health` before any check, the report's line on the label and its details line under it.
 - **Perspective of pool figures:** The token pools endpoint gives `transactions` and `price_change_percentage` for the queried token. The pools multi and pool endpoints give them for the base token. This is kept in `EndpointSpec.poolFiguresPerspective`, and flipping follows it.
 
 ### Every output shown to users
@@ -123,7 +127,10 @@ token-guard/
 - Reports carry a short disclaimer line: this is a security tool, **not investment advice**.
 
 ### Report (`src/report/`)
-- It is template-based and uses only the figures in `RiskAssessment`. `TokenReport` has two layers: `summary` (the default view) and `details`. The web UI shows them separately; the future LLM layer will use the same structure. The attribution (`attribution`) and the disclaimer (`disclaimer`) sit under both views.
+- It is template-based and uses only the figures in `RiskAssessment`. `TokenReport` has two layers: `summary` (the default view) and `details`; the future LLM layer will use the same structure. The attribution (`attribution`) and the disclaimer (`disclaimer`) sit under both views. `token` is the title's name and symbol alone ("Unknown token" without them), for the label's token line.
+- Every item also carries its label row, `ReportItem.fact` (`ReportFact`): name, technical term, value, mark, statement, floor note, source, rule and threshold in separate fields, from the same figures as its `text`. `details.confidenceNote` is the share of the check that could be run (and the range when it is shown).
+  - The row names stay plain ("Minting right", "Basma yetkisi"). `term` (`factTerm` in the glossary) is the English technical term behind such a name, in both languages ("mint authority", "freeze authority"); the web shows it in parentheses on an open row and in "What we check".
+  - The "Volume vs. exit liquidity" value is always both amounts in compact dollars, rounded down (`format.usdCompact`): "$690K volume / $230K liquidity", "$1.7M volume / < $1 liquidity". The ratio stays in the statement and the threshold.
 - The **summary** is written in plain language. It has no technical terms such as source, rule, threshold, confidence, range or endpoint names. Its parts:
   - the title: the token's name and symbol, or "Unknown token" / "Bilinmeyen token" without them (the address has its own line and is never shown as a name),
   - a one-sentence verdict: the band, the score and the reasons of triggered floors; if missing data could raise the band, the top of the range is added too,
@@ -134,7 +141,7 @@ token-guard/
     - the list is never padded, and recent trades that only support are not listed;
     - rules in `config.summary.technicalRules` (gtScoreDetails, gtScore, volumeToLiquidity) are listed only if they change the band;
     - exit liquidity is explained in one short sentence: "the most money you could take out of the pools by selling the token",
-  - a "What should you do?" line: one short, factual sentence for the strongest triggered floor (`summary.floorAdvice`, e.g. "Liquidity has been pulled: if you buy, you most likely won't be able to sell."), otherwise safety guidance by band. It is not investment advice, and the word "safe" is never used anywhere.
+  - a "What should you do?" line: one short, factual sentence for the strongest triggered floor (`summary.floorAdvice`, e.g. "Liquidity has been pulled: if you buy, you most likely won't be able to sell."), otherwise safety guidance by band. It is not investment advice, and the word "safe" is never used anywhere. `summary.advice.text` stands alone after the risk list (the CLI, whose text names the band: "Low risk: …"); `summary.advice.labelText` is for the label, which shows the band right above it and the rows below: the same floor sentence, or the band's guidance without the band's name (`summary.labelAdvice`).
   - Sell pressure that is not a risk does not appear in the summary.
 - The **details** contain:
   - the score line (confidence, range) and its explanation,
@@ -162,7 +169,9 @@ token-guard/
 - The server wires Solana RPC (`SOLANA_RPC_URL`) into every check and says at startup when it is missing. It logs one line per check (address, score, band, time) and never an env value. Every answer has `Cache-Control: no-store`.
 - `apps/web` imports only `@token-guard/core/browser`. `packages/core/test/browser.test.ts` checks that its runtime imports reach no Node module, no `env.ts` and no CoinGecko or RPC client.
 - The page's own wording (form, status lines, errors, the empty box) lives in `apps/web/src/i18n.ts`, with the start language (`preferredLanguage`: saved choice, then `navigator.language`) and `rememberLanguage` (localStorage, in try/catch). Turkish speaks as "sen", and no text says "safe" (tested). `index.html` has `translate="no"` and `<meta name="google" content="notranslate">`, so a browser does not machine-translate the page over its own TR/EN switch. The report's wording comes from the API. The shared disclaimer is `DISCLAIMER_TEXT` in `glossary.ts`.
-- The card shows the summary first and folds the details under "Details" / "Ayrıntılar". The attribution and the disclaimer end the card, and the page shows them at its foot while no card is shown. The band colours never use green for "low".
+- The label (`FactsLabel.tsx`) shows, top to bottom: the token line and the short address with copy buttons, the verdict (band colour, mark and score), the advice, the data-gap and limited-mode lines, then one row per finding in a fixed order (`facts.ts`: seven main rows, then "Other signals"), the legend of the marks it uses, and its foot (data time in UTC, attribution, disclaimer). A row opens to what it means, its statement and its source, rule and threshold. The confidence note sits under the label. The page shows the attribution and the disclaimer at its foot only while no label is shown. Colour means risk only (red, amber always under black, blue for low); no green, no ✓, no grey text.
+- A first visit shows the recorded NIGHT check (`fixtures/demo/night-after-dec06-0921-pro.json`: pro key and Solana RPC, every rule with data) under a dated "Example, recorded …" strip, with its verdict in outline. The older recordings stay for the tests. `?t=<address>` checks that address on load; "Copy link" copies such a link. While a check runs, the label's frame (with the short address) stands in its place; failures are notices in the same frame, in ink only.
+- Fonts are bundled through `@fontsource` (Archivo Variable with its width axis, Fragment Mono for addresses); the page loads nothing from a CDN.
 
 ### Way of working
 - Work in small, working steps. At the end of each phase, run `npm run check`, summarize what was done in 2-3 sentences and **stop**. Do not move to the next phase without the user's approval.
@@ -229,4 +238,11 @@ token-guard/
   - `FORCE_LIMITED_MODE`, limited mode tried in the browser.
 
   *Waiting for the user's approval.*
+- [x] **Phase 4 redesign:** the summary card replaced by the "Token Facts" / "Token Künyesi" label, by the user's decisions (2026-12-06): row fields in core (`ReportItem.fact`, `TokenReport.token`), ✕ for a floor or a level of at least `facts.severeLevel`, the recorded NIGHT example on a first visit, `?t=` links, web-design-guidelines audit. Screenshots taken at 1280 px and 390 px. *Approved (2026-12-06)*, with these last changes:
+  - `TokenReport.token` approved;
+  - technical terms in parentheses on an open row and in "What we check" ("Minting right (mint authority)");
+  - NIGHT re-recorded with the pro key and Solana RPC as the first-visit example;
+  - the label's advice never repeats the band's name (`advice.labelText`); the CLI text is unchanged;
+  - the volume row always shows both amounts;
+  - screenshots in `docs/screenshots/`, used in the README.
 - [ ] Next phases: optional LLM layer, wallet scan
