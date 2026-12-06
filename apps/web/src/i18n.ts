@@ -10,6 +10,8 @@ import {
   type FactMark,
   type ReportLanguage,
   type RuleId,
+  type ScanFailureCode,
+  type ScanSelection,
 } from '@token-guard/core/browser';
 import { capitalize } from './facts';
 
@@ -116,6 +118,55 @@ export interface UiText {
   checkAgain: string;
   tryAgain: string;
   failure: (failure: CheckFailure, retryAfterSeconds: number | null) => string;
+  /** On the not_a_token notice when the address is a wallet's. */
+  scanInstead: string;
+
+  // The wallet scan: its form.
+  scanHeading: string;
+  scanIntro: string;
+  walletLabel: string;
+  walletPlaceholder: string;
+  scanButton: string;
+  /** Between the wallet box and the connect button. */
+  orConnect: string;
+  connectButton: string;
+  /** While the wallet code loads, after "Connect wallet". */
+  walletsLoading: string;
+  /** Names the list of wallets the browser has. */
+  walletsLabel: string;
+  noWallets: string;
+  connecting: (wallet: string) => string;
+  connectedAs: (wallet: string, address: string) => string;
+  disconnect: string;
+  connectFailed: string;
+  /** Closes the list of wallets without connecting. */
+  closeWallets: string;
+
+  // The wallet scan: its strip.
+  stripTitle: string;
+  readingWallet: string;
+  /** "12 / 25 checked": every token that has its row, failed ones included. */
+  progress: (checked: number, total: number) => string;
+  stripHint: string;
+  /** Read out once when the checks start, and once when the scan ends. */
+  scanStarted: (total: number) => string;
+  scanDone: (checked: number, total: number) => string;
+  /** When the scan checks fewer tokens than the wallet holds. */
+  skippedNote: (found: number, checked: number, skipped: number, selection: ScanSelection) => string;
+  emptyWallet: string;
+  interrupted: string;
+  scanAgain: string;
+  scanLimited: string;
+  tokenColumn: string;
+  riskColumn: string;
+  /** A row still waiting for its check, for screen readers. */
+  rowWaiting: string;
+  rowFailure: Readonly<Record<ScanFailureCode, string>>;
+  /** On the not_a_wallet notice: the address is a token's. */
+  checkInstead: string;
+  scanRateLimited: string;
+  /** Why a scan gave no strip; an empty or invalid box is worded for a wallet address. */
+  scanFailure: (failure: CheckFailure, retryAfterSeconds: number | null) => string;
 }
 
 const sentence = (text: string, language: ReportLanguage) => `${capitalize(text, language)}.`;
@@ -198,6 +249,71 @@ const EN: UiText = {
       case 'not_found':
       case 'bad_request':
         return 'The server could not read this request. Reload the page and try again.';
+      case 'not_a_wallet':
+        return 'This address is a token, not a wallet.';
+      case 'scan_unavailable':
+        return 'This server cannot read wallets: it has no Solana RPC connection. Check tokens one at a time instead.';
+      case 'wallet_unreadable':
+        return 'Could not read this wallet from Solana. Try again in a moment.';
+    }
+  },
+  scanInstead: 'This looks like a wallet. Scan it instead?',
+
+  scanHeading: 'Scan a wallet',
+  scanIntro:
+    'Check every token a wallet holds in one go, riskiest first. Paste its address, or connect your wallet: Token Guard only reads its address and never asks you to sign anything.',
+  walletLabel: 'Solana wallet address',
+  walletPlaceholder: 'Paste a wallet address…',
+  scanButton: 'Scan wallet',
+  orConnect: 'or',
+  connectButton: 'Connect wallet',
+  walletsLoading: 'Looking for wallets…',
+  walletsLabel: 'Wallets in this browser',
+  noWallets: 'No Solana wallet found in this browser. Install Phantom, Solflare or Jupiter, or paste a wallet address.',
+  connecting: (wallet) => `Connecting to ${wallet}…`,
+  connectedAs: (wallet, address) => `Connected with ${wallet}: ${address}`,
+  disconnect: 'Disconnect',
+  connectFailed: 'The wallet did not connect. Try again, or paste its address.',
+  closeWallets: 'Close',
+
+  stripTitle: 'Wallet Facts',
+  readingWallet: "Reading the wallet's tokens from Solana…",
+  progress: (checked, total) => `${checked} / ${total} checked`,
+  stripHint: "Highest risk first. Open a row to see the token's full label.",
+  scanStarted: (total) => `Checking ${total} ${total === 1 ? 'token' : 'tokens'}.`,
+  scanDone: (checked, total) => `Scan finished: ${checked} / ${total} checked.`,
+  skippedNote: (found, checked, skipped, selection) =>
+    selection === 'unranked'
+      ? `This wallet holds ${found} tokens. Their prices could not be read, so the first ${checked} are checked and ${skipped} are left out.`
+      : `This wallet holds ${found} tokens. The ${checked} largest by dollar value are checked; ${skipped} are left out.`,
+  emptyWallet: 'This wallet holds no tokens to check. Empty token accounts and NFTs are skipped.',
+  interrupted: 'The connection broke off before every token was checked. Scan again to finish.',
+  scanAgain: 'Scan again',
+  scanLimited:
+    'Limited mode: this server has no CoinGecko API key, so only a few tokens are checked and each takes about 45 seconds.',
+  tokenColumn: 'Token',
+  riskColumn: 'Risk',
+  rowWaiting: 'Waiting',
+  rowFailure: {
+    not_a_token: 'Could not be read as a token.',
+    internal_error: 'The check failed.',
+  },
+  checkInstead: 'This is a token. Check it instead?',
+  scanRateLimited: 'One wallet scan a minute.',
+  scanFailure: (failure, retryAfterSeconds) => {
+    switch (failure) {
+      case 'empty':
+        return 'Paste a wallet address first.';
+      case 'invalid_address':
+        return 'This does not look like a Solana address. One has 32 to 44 letters and digits, and no zero, capital O, capital I or small L.';
+      case 'rate_limited':
+        return retryAfterSeconds === null
+          ? 'One wallet scan a minute. Try again in a minute.'
+          : `One wallet scan a minute. Try again in ${retryAfterSeconds} seconds.`;
+      case 'internal_error':
+        return 'The scan failed on the server. Try again in a moment.';
+      default:
+        return EN.failure(failure, retryAfterSeconds);
     }
   },
 };
@@ -279,6 +395,72 @@ const TR: UiText = {
       case 'not_found':
       case 'bad_request':
         return 'Sunucu bu isteği okuyamadı. Sayfayı yenileyip tekrar dene.';
+      case 'not_a_wallet':
+        return 'Bu adres bir cüzdan değil, bir token.';
+      case 'scan_unavailable':
+        return "Bu sunucu cüzdan okuyamıyor: Solana RPC bağlantısı yok. Token'ları tek tek kontrol et.";
+      case 'wallet_unreadable':
+        return "Bu cüzdan Solana'dan okunamadı. Biraz sonra tekrar dene.";
+    }
+  },
+  scanInstead: 'Bu bir cüzdana benziyor. Cüzdan olarak taransın mı?',
+
+  scanHeading: 'Bir cüzdanı tara',
+  scanIntro:
+    "Bir cüzdandaki bütün token'ları tek seferde kontrol et; en riskli olan en üstte. Adresini yapıştır ya da cüzdanını bağla: Token Guard yalnızca adresini okur, senden hiçbir şey imzalamanı istemez.",
+  walletLabel: 'Solana cüzdan adresi',
+  walletPlaceholder: 'Bir cüzdan adresi yapıştır…',
+  scanButton: 'Cüzdanı tara',
+  orConnect: 'ya da',
+  connectButton: 'Cüzdan bağla',
+  walletsLoading: 'Cüzdanlar aranıyor…',
+  walletsLabel: 'Bu tarayıcıdaki cüzdanlar',
+  noWallets:
+    'Bu tarayıcıda Solana cüzdanı bulunamadı. Phantom, Solflare ya da Jupiter kur veya bir cüzdan adresi yapıştır.',
+  connecting: (wallet) => `${wallet} bağlanıyor…`,
+  connectedAs: (wallet, address) => `${wallet} ile bağlandı: ${address}`,
+  disconnect: 'Bağlantıyı kes',
+  connectFailed: 'Cüzdan bağlanmadı. Tekrar dene ya da adresini yapıştır.',
+  closeWallets: 'Kapat',
+
+  stripTitle: 'Cüzdan Künyesi',
+  readingWallet: "Cüzdandaki token'lar Solana'dan okunuyor…",
+  progress: (checked, total) => `${checked} / ${total} kontrol edildi`,
+  stripHint: "En riskli olan en üstte. Bir satırı aç, token'ın tam künyesini gör.",
+  scanStarted: (total) => `${total} token kontrol ediliyor.`,
+  scanDone: (checked, total) => `Tarama bitti: ${checked} / ${total} kontrol edildi.`,
+  skippedNote: (found, checked, skipped, selection) =>
+    selection === 'unranked'
+      ? `Bu cüzdanda ${found} token var. Fiyatları okunamadı; ilk ${checked} tanesi kontrol ediliyor, ${skipped} tanesi dışarıda kaldı.`
+      : `Bu cüzdanda ${found} token var. Dolar değerine göre en büyük ${checked} tanesi kontrol ediliyor; ${skipped} tanesi dışarıda kaldı.`,
+  emptyWallet: "Bu cüzdanda kontrol edilecek token yok. Bakiyesi sıfır olan hesaplar ve NFT'ler atlanır.",
+  interrupted: "Bütün token'lar kontrol edilmeden bağlantı koptu. Bitirmek için yeniden tara.",
+  scanAgain: 'Yeniden tara',
+  scanLimited:
+    'Sınırlı mod: bu sunucuda CoinGecko API anahtarı yok; yalnızca birkaç token kontrol edilir ve her biri yaklaşık 45 saniye sürer.',
+  tokenColumn: 'Token',
+  riskColumn: 'Risk',
+  rowWaiting: 'Sırada',
+  rowFailure: {
+    not_a_token: 'Token olarak okunamadı.',
+    internal_error: 'Kontrol başarısız oldu.',
+  },
+  checkInstead: 'Bu bir token. Token olarak kontrol edilsin mi?',
+  scanRateLimited: 'Dakikada bir cüzdan taranabilir.',
+  scanFailure: (failure, retryAfterSeconds) => {
+    switch (failure) {
+      case 'empty':
+        return 'Önce bir cüzdan adresi yapıştır.';
+      case 'invalid_address':
+        return 'Bu bir Solana adresine benzemiyor. Adres 32-44 harf ve rakamdan oluşur; içinde sıfır, büyük O, büyük I ve küçük L olmaz.';
+      case 'rate_limited':
+        return retryAfterSeconds === null
+          ? 'Dakikada bir cüzdan taranabilir. Bir dakika sonra tekrar dene.'
+          : `Dakikada bir cüzdan taranabilir. ${retryAfterSeconds} saniye sonra tekrar dene.`;
+      case 'internal_error':
+        return 'Tarama sunucuda başarısız oldu. Biraz sonra tekrar dene.';
+      default:
+        return TR.failure(failure, retryAfterSeconds);
     }
   },
 };

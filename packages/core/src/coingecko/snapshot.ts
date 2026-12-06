@@ -239,6 +239,7 @@ async function fetchAuthorityData(
 const RPC_ERROR_REASON: Readonly<Record<SolanaRpcErrorKind, UnavailableReason>> = {
   not_found: 'not_found',
   not_a_mint: 'error',
+  wallet: 'error',
   rate_limited: 'rate_limited',
   error: 'error',
 };

@@ -29,6 +29,17 @@ export function searchWith(search: string, address: string): string {
   return `?${params.toString()}`;
 }
 
+/**
+ * The page's URL without the token address, any other parameter kept: a wallet scan replaces the
+ * check a ?t= link opened. Never empty: history.replaceState reads '' as "keep the current URL".
+ */
+export function withoutAddress(page: Pick<Location, 'pathname' | 'search'>): string {
+  const params = new URLSearchParams(page.search);
+  params.delete(ADDRESS_PARAM);
+  const query = params.toString();
+  return query === '' ? page.pathname : `${page.pathname}?${query}`;
+}
+
 /** The link that opens the page on a check of this address. */
 export function linkTo(page: Pick<Location, 'origin' | 'pathname'>, address: string): string {
   return `${page.origin}${page.pathname}${searchWith('', address)}`;

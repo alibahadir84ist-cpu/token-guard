@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { linkTo, searchWith, secondsLeft, shortAddress, startFrom } from '../src/share';
+import { linkTo, searchWith, secondsLeft, shortAddress, startFrom, withoutAddress } from '../src/share';
 
 const NIGHT = '7iEqGxiLxvZMBGRh2eUh65J72MTiSDZqwtdgBCJLeA22';
 
@@ -31,6 +31,14 @@ describe('the link to a check', () => {
     expect(linkTo({ origin: 'http://localhost:5173', pathname: '/app/' }, NIGHT)).toBe(
       `http://localhost:5173/app/?t=${NIGHT}`,
     );
+  });
+});
+
+describe('the URL during a wallet scan', () => {
+  it('drops the token address and keeps any other parameter', () => {
+    expect(withoutAddress({ pathname: '/', search: `?t=${NIGHT}` })).toBe('/');
+    expect(withoutAddress({ pathname: '/', search: `?lang=tr&t=${NIGHT}` })).toBe('/?lang=tr');
+    expect(withoutAddress({ pathname: '/app/', search: '' })).toBe('/app/');
   });
 });
 

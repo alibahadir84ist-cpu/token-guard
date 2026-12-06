@@ -13,6 +13,9 @@
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.0",
     "@fontsource/fragment-mono": "^5.3.0",
+    "@solana/wallet-adapter-base": "^0.9.28",
+    "@solana/wallet-adapter-react": "^0.15.40",
+    "@solana/web3.js": "^1.99.0",
     "@token-guard/core": "^0.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

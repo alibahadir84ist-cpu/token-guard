@@ -5,8 +5,17 @@ import { assessToken } from './risk/engine';
 import { InvalidAddressError, isSolanaAddress } from './solana/address';
 import { SolanaRpcError, type MintAccount, type SolanaRpcClient } from './solana/rpc';
 
-/** Why an address is not a token: no account lives there, or the account is not a token mint. */
-export type NotATokenKind = 'not_found' | 'not_a_mint';
+/**
+ * Why an address is not a token: no account lives there, the account belongs to a wallet (the System
+ * Program owns it), or it is some other account that is not a token mint.
+ */
+export type NotATokenKind = 'not_found' | 'wallet' | 'not_a_mint';
+
+const NOT_A_TOKEN_WORDS: Readonly<Record<NotATokenKind, string>> = {
+  not_found: 'no account',
+  wallet: 'a wallet account',
+  not_a_mint: 'not a mint account',
+};
 
 /**
  * The address is a valid Solana address but holds no token mint (a wallet, a program, a token
@@ -17,7 +26,7 @@ export class NotATokenError extends Error {
   readonly kind: NotATokenKind;
 
   constructor(address: string, kind: NotATokenKind) {
-    super(`Not a token mint: ${address} (${kind === 'not_found' ? 'no account' : 'not a mint account'})`);
+    super(`Not a token mint: ${address} (${NOT_A_TOKEN_WORDS[kind]})`);
     this.name = 'NotATokenError';
     this.address = address;
     this.kind = kind;
@@ -54,7 +63,9 @@ async function readMintFirst(rpc: SolanaRpcClient | null, address: string): Prom
     return await rpc.getMintAccount(address);
   } catch (error) {
     if (!(error instanceof SolanaRpcError)) throw error;
-    if (error.kind === 'not_found' || error.kind === 'not_a_mint') throw new NotATokenError(address, error.kind);
+    if (error.kind === 'not_found' || error.kind === 'not_a_mint' || error.kind === 'wallet') {
+      throw new NotATokenError(address, error.kind);
+    }
     return undefined;
   }
 }

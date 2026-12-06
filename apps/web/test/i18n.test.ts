@@ -50,6 +50,42 @@ function everyString(language: ReportLanguage): string[] {
     text.checkAgain,
     text.tryAgain,
     ...FAILURES.flatMap((failure) => [text.failure(failure, null), text.failure(failure, 30)]),
+    text.scanInstead,
+    text.scanHeading,
+    text.scanIntro,
+    text.walletLabel,
+    text.walletPlaceholder,
+    text.scanButton,
+    text.orConnect,
+    text.connectButton,
+    text.walletsLoading,
+    text.walletsLabel,
+    text.noWallets,
+    text.connecting('Phantom'),
+    text.connectedAs('Phantom', '3sNB…ypn6'),
+    text.disconnect,
+    text.connectFailed,
+    text.closeWallets,
+    text.stripTitle,
+    text.readingWallet,
+    text.progress(12, 25),
+    text.stripHint,
+    text.scanStarted(1),
+    text.scanStarted(25),
+    text.scanDone(25, 25),
+    text.skippedNote(40, 25, 15, 'by_value'),
+    text.skippedNote(40, 25, 15, 'unranked'),
+    text.emptyWallet,
+    text.interrupted,
+    text.scanAgain,
+    text.scanLimited,
+    text.tokenColumn,
+    text.riskColumn,
+    text.rowWaiting,
+    ...Object.values(text.rowFailure),
+    text.checkInstead,
+    text.scanRateLimited,
+    ...FAILURES.flatMap((failure) => [text.scanFailure(failure, null), text.scanFailure(failure, 30)]),
   ];
 }
 
@@ -136,6 +172,30 @@ describe('web page wording', () => {
     expect(UI_TEXT.tr.failure('invalid_address', null)).toBe(
       'Bu bir Solana token adresine benzemiyor. Adres 32-44 harf ve rakamdan oluşur; içinde sıfır, büyük O, büyük I ve küçük L olmaz.',
     );
+  });
+
+  it('offers to scan a wallet address pasted as a token, in the words the user chose', () => {
+    expect(UI_TEXT.en.scanInstead).toBe('This looks like a wallet. Scan it instead?');
+    expect(UI_TEXT.tr.scanInstead).toBe('Bu bir cüzdana benziyor. Cüzdan olarak taransın mı?');
+    expect(UI_TEXT.en.checkInstead).toBe('This is a token. Check it instead?');
+  });
+
+  it('counts a scan as "12 / 25 checked"', () => {
+    expect(UI_TEXT.en.progress(12, 25)).toBe('12 / 25 checked');
+    expect(UI_TEXT.tr.progress(12, 25)).toBe('12 / 25 kontrol edildi');
+  });
+
+  it.each(UI_LANGUAGES)('words every way a scan can fail, for a wallet address (%s)', (language) => {
+    const text = UI_TEXT[language];
+    for (const failure of FAILURES) expect(text.scanFailure(failure, null)).toMatch(/\S/);
+    expect(text.scanFailure('empty', null)).toMatch(language === 'en' ? /wallet address/ : /cüzdan adresi/);
+    expect(text.scanFailure('rate_limited', 42)).toContain('42');
+    expect(text.scanRateLimited).toMatch(language === 'en' ? /One wallet scan a minute/ : /Dakikada bir cüzdan/);
+  });
+
+  it('says connecting a wallet asks for no signature', () => {
+    expect(UI_TEXT.en.scanIntro).toContain('never asks you to sign anything');
+    expect(UI_TEXT.tr.scanIntro).toContain('hiçbir şey imzalamanı istemez');
   });
 
   it('says when an address is not a token, and what to paste instead', () => {

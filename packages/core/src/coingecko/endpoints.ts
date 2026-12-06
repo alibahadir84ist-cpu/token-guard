@@ -66,6 +66,14 @@ export const ENDPOINTS = {
     analystOnly: true,
     docsUrl: 'https://docs.coingecko.com/reference/token-trades-contract-address',
   },
+  /** Prices of up to 100 tokens a call (30 keyless), for ranking a wallet's holdings by value. */
+  tokenPrices: {
+    id: 'token-price',
+    api: 'onchain',
+    pathTemplate: '/simple/networks/{network}/token_price/{addresses}',
+    analystOnly: false,
+    docsUrl: 'https://docs.coingecko.com/reference/onchain-simple-price',
+  },
   coinData: {
     id: 'coin-data',
     api: 'core',

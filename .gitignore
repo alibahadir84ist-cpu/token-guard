@@ -23,3 +23,13 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Local tool and agent folders: never committed. Every dot-folder at the root is ignored
+# (.claude/, .agents/, .windsurf/ and the like), except .github/ for CI files and .vscode/,
+# whose own rules above keep only extensions.json.
+/.*/
+!/.github/
+!/.vscode/
+/skills/
+/skills-lock.json
+/data/

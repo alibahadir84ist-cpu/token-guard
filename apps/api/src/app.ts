@@ -1,6 +1,9 @@
 import {
   InvalidAddressError,
   NotATokenError,
+  NotAWalletError,
+  RISK_CONFIG,
+  WalletReadError,
   checkToken,
   isSolanaAddress,
   type CoinGeckoClient,
@@ -8,10 +11,17 @@ import {
   type SolanaRpcClient,
   type TokenCheck,
 } from '@token-guard/core';
-import express, { type ErrorRequestHandler, type Express } from 'express';
+import express, { type ErrorRequestHandler, type Express, type RequestHandler } from 'express';
+import { CheckQueue } from './check-queue';
 import { sendError } from './errors';
 import { FixedWindowLimiter, rateLimit } from './rate-limit';
-import { DEFAULT_CHECKS_PER_MINUTE } from './settings';
+import { shortWallet, streamScan, type WalletScanner } from './scan';
+import { DEFAULT_CHECKS_PER_MINUTE, DEFAULT_SCANS_PER_MINUTE } from './settings';
+
+const MS_PER_SECOND = 1_000;
+/** A scan request is one address in JSON; anything much larger is not one. */
+const SCAN_BODY_LIMIT = '1kb';
+const INVALID_ADDRESS_MESSAGE = 'Not a Solana address (base58, 32-44 characters).';
 
 /** Runs token checks for the app. Built by tokenChecker() from the real clients; tests may pass their own. */
 export interface TokenChecker {
@@ -39,8 +49,14 @@ export interface Logger {
 
 export interface AppOptions {
   checker: TokenChecker;
+  /** Reads wallets for POST /api/scan; null when the server has no Solana RPC (scans answer 503). */
+  scanner?: WalletScanner | null;
   /** Checks one client IP may start per minute. */
   checksPerMinute?: number;
+  /** Wallet scans one client IP may start per minute; counted apart from the checks. */
+  scansPerMinute?: number;
+  /** The scan stream's keep-alive interval, for tests. */
+  heartbeatMs?: number;
   /** Clock of the rate limiter, for tests. */
   now?: () => number;
   logger?: Logger;
@@ -48,10 +64,17 @@ export interface AppOptions {
 
 /** Builds the HTTP app. Kept apart from server.ts so tests can mount it on an ephemeral port. */
 export function createApp(options: AppOptions): Express {
-  const { checker, logger = console } = options;
-  const limiter = new FixedWindowLimiter({
-    limit: options.checksPerMinute ?? DEFAULT_CHECKS_PER_MINUTE,
-    ...(options.now ? { now: options.now } : {}),
+  const { checker, scanner = null, logger = console } = options;
+  const clock = options.now ? { now: options.now } : {};
+  const limiter = new FixedWindowLimiter({ limit: options.checksPerMinute ?? DEFAULT_CHECKS_PER_MINUTE, ...clock });
+  const scanLimiter = new FixedWindowLimiter({ limit: options.scansPerMinute ?? DEFAULT_SCANS_PER_MINUTE, ...clock });
+  // One line for every scan's token checks, so scans share the CoinGecko budget fairly.
+  const mode = checker.limitedMode ? 'keyless' : 'pro';
+  const queue = new CheckQueue({
+    concurrency: RISK_CONFIG.walletScan.concurrentChecks[mode],
+    ttlMs: RISK_CONFIG.walletScan.checkCacheTtlSeconds * MS_PER_SECOND,
+    check: (address) => checker.check(address),
+    ...clock,
   });
 
   const app = express();
@@ -71,7 +94,7 @@ export function createApp(options: AppOptions): Express {
     const param = req.params.address;
     const address = typeof param === 'string' ? param.trim() : '';
     if (!isSolanaAddress(address)) {
-      sendError(res, 400, 'invalid_address', 'Not a Solana token address (base58, 32-44 characters).');
+      sendError(res, 400, 'invalid_address', INVALID_ADDRESS_MESSAGE);
       return;
     }
     const started = Date.now();
@@ -79,6 +102,34 @@ export function createApp(options: AppOptions): Express {
     const mode = check.limitedMode ? ', limited mode' : '';
     logger.info(`check ${address}: score ${check.score ?? 'unknown'} (${check.band ?? 'unrated'}), ${Date.now() - started} ms${mode}`);
     res.json(check);
+  });
+
+  // A scan: the address is checked before the scan limit counts it, so a typo costs no scan.
+  const scanAddress: RequestHandler = (req, res, next) => {
+    const body: unknown = req.body;
+    const value = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).address : undefined;
+    const address = typeof value === 'string' ? value.trim() : '';
+    if (!isSolanaAddress(address)) {
+      sendError(res, 400, 'invalid_address', INVALID_ADDRESS_MESSAGE);
+      return;
+    }
+    if (scanner === null) {
+      sendError(res, 503, 'scan_unavailable', 'This server has no Solana RPC (SOLANA_RPC_URL), so it cannot read a wallet.');
+      return;
+    }
+    res.locals.address = address;
+    next();
+  };
+  app.post('/api/scan', express.json({ limit: SCAN_BODY_LIMIT }), scanAddress, rateLimit(scanLimiter), async (_req, res) => {
+    const address = String(res.locals.address);
+    if (scanner === null) return;
+    const plan = await scanner.plan(address);
+    await streamScan(res, plan, {
+      queue,
+      limitedMode: checker.limitedMode,
+      logger,
+      ...(options.heartbeatMs !== undefined ? { heartbeatMs: options.heartbeatMs } : {}),
+    });
   });
 
   app.use((_req, res) => {
@@ -91,12 +142,27 @@ export function createApp(options: AppOptions): Express {
       return;
     }
     if (error instanceof InvalidAddressError) {
-      sendError(res, 400, 'invalid_address', 'Not a Solana token address (base58, 32-44 characters).');
+      sendError(res, 400, 'invalid_address', INVALID_ADDRESS_MESSAGE);
       return;
     }
     if (error instanceof NotATokenError) {
-      logger.info(`check ${error.address}: not a token mint (${error.kind})`);
-      sendError(res, 422, 'not_a_token', 'This address holds no token mint; send the mint address of a token.');
+      // Logged short, as in the scan lines: an address that holds no mint may be someone's wallet,
+      // and a wallet that never held SOL has no account at all, like a mistyped address.
+      logger.info(`check ${shortWallet(error.address)}: not a token mint (${error.kind})`);
+      sendError(res, 422, 'not_a_token', 'This address holds no token mint; send the mint address of a token.', {
+        ...(error.kind === 'wallet' ? { looksLikeWallet: true } : {}),
+      });
+      return;
+    }
+    if (error instanceof NotAWalletError) {
+      logger.info(`scan ${error.address}: a token mint, not a wallet`);
+      sendError(res, 422, 'not_a_wallet', 'This address is a token mint; send a wallet address to scan.');
+      return;
+    }
+    if (error instanceof WalletReadError) {
+      // The message comes from the Solana RPC client, which never quotes its URL.
+      logger.error(`scan: the wallet's token accounts could not be read (${error.kind}): ${error.message}`);
+      sendError(res, 502, 'wallet_unreadable', "Solana RPC did not give the wallet's token accounts; try again later.");
       return;
     }
     const status = httpStatusOf(error);

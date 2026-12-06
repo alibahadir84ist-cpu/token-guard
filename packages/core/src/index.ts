@@ -15,4 +15,5 @@ export * from './report/token-check';
 export * from './risk/config';
 export * from './risk/engine';
 export * from './risk/score';
+export * from './wallet/scan';
 export type * from './risk/types';

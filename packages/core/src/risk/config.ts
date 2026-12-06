@@ -126,6 +126,22 @@ export interface RiskConfig {
      */
     readonly inactiveMaxVolumeUsd: number;
   };
+  /** The wallet scan (POST /api/scan): which of a wallet's tokens are checked, and how fast. No score changes. */
+  readonly walletScan: {
+    /**
+     * Most tokens one scan checks, by client mode. A wallet with more gets its largest holdings by
+     * dollar value checked, and the page says how many were left out.
+     */
+    readonly maxTokens: Readonly<Record<ClientMode, number>>;
+    /** Addresses per call of the token price endpoint, by client mode (the documented maximum). */
+    readonly priceBatchSize: Readonly<Record<ClientMode, number>>;
+    /** Token checks the server runs at the same time, over every scan; the rest wait in line. */
+    readonly concurrentChecks: Readonly<Record<ClientMode, number>>;
+    /** A finished token check is reused by scans for this long; its label shows when its data was read. */
+    readonly checkCacheTtlSeconds: number;
+    /** Scans one client IP may start per minute, unless API_SCAN_RATE_LIMIT_PER_MIN is set. */
+    readonly scansPerMinute: number;
+  };
   readonly exitLiquidity: {
     /**
      * Counterpart tokens a holder can sell into ("exit"). Only pools paired with one of these count,
@@ -224,6 +240,18 @@ export const RISK_CONFIG: RiskConfig = {
     // threshold). Keyless: 3 pages, because the public API is paced to a few calls a minute.
     maxPages: { pro: 20, keyless: 3 },
     inactiveMaxVolumeUsd: 0,
+  },
+
+  walletScan: {
+    // Pro: a token check makes up to 27 calls, so 25 tokens stay under 700 calls, under two minutes
+    // of the 400-a-minute budget. Keyless: the public API takes 4 calls a minute and one check up to
+    // 8, so even 3 tokens take about 6 minutes.
+    maxTokens: { pro: 25, keyless: 3 },
+    // docs/endpoints.md: up to 100 addresses a call on the Analyst plan, 30 on the public API.
+    priceBatchSize: { pro: 100, keyless: 30 },
+    concurrentChecks: { pro: 4, keyless: 1 },
+    checkCacheTtlSeconds: 300,
+    scansPerMinute: 1,
   },
 
   exitLiquidity: {

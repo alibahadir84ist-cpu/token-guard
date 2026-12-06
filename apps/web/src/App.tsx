@@ -7,33 +7,42 @@ import {
   type RuleId,
   type TokenCheck,
 } from '@token-guard/core/browser';
-import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react';
-import { requestCheck, requestHealth } from './api';
+import { Suspense, lazy, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react';
+import { requestCheck, requestHealth, requestScan, type RequestFailure } from './api';
 import { EXAMPLE_CHECK, EXAMPLE_TOKENS } from './example';
 import { FactsLabel, TechnicalTerm } from './FactsLabel';
-import { UI_LANGUAGES, UI_TEXT, browserStorage, rememberLanguage, type CheckFailure } from './i18n';
+import { UI_LANGUAGES, UI_TEXT, browserStorage, rememberLanguage, type CheckFailure, type UiText } from './i18n';
+import { LabelStrip } from './LabelStrip';
 import { LoadingLabel, NoticeLabel } from './LabelStates';
-import { searchWith, startFrom } from './share';
+import { applyScanEvent, endScan, newScan, progressOf, type ScanState } from './scan';
+import { searchWith, startFrom, withoutAddress } from './share';
 
-/** What the label area shows. */
+/** Loaded only when the reader asks to connect a wallet: a visit that never does never downloads it. */
+const WalletConnect = lazy(() => import('./WalletConnect'));
+
+/** Why a request gave no answer, and when the API allows the next one. */
+interface Failed {
+  failure: CheckFailure;
+  retryAfterSeconds: number | null;
+  /** When the API allows the next request, for a 429 that said how long to wait. */
+  retryAt: number | null;
+}
+
+/** What the label area shows. A scan's rows live in their own state: they change with every event. */
 type View =
   | { kind: 'example' }
   | { kind: 'loading'; address: string }
-  | {
-      kind: 'failed';
-      address: string;
-      failure: CheckFailure;
-      retryAfterSeconds: number | null;
-      /** When the API allows the next check, for a 429 that said how long to wait. */
-      retryAt: number | null;
-    }
-  | { kind: 'done'; check: TokenCheck };
+  | ({ kind: 'failed'; address: string; looksLikeWallet: boolean } & Failed)
+  | { kind: 'done'; check: TokenCheck }
+  | { kind: 'scan'; wallet: string }
+  | ({ kind: 'scanFailed'; wallet: string } & Failed);
 
 /** Caught before any request, and shown under the address box. */
 type FieldError = 'empty' | 'invalid_address';
 
 /** API failures that are about the address itself: the box is marked invalid and points to the notice. */
 const ADDRESS_FAILURES: ReadonlySet<CheckFailure> = new Set(['invalid_address', 'not_a_token']);
+const WALLET_FAILURES: ReadonlySet<CheckFailure> = new Set(['invalid_address', 'not_a_wallet']);
 
 /** "What we check": the label's main rows by the same names; "Selling" stands for both sell rows. */
 const CHECKED_RULES: readonly RuleId[] = [
@@ -43,6 +52,31 @@ const CHECKED_RULES: readonly RuleId[] = [
   'mintAuthority',
   'freezeAuthority',
 ];
+
+function failedFrom({ failure, retryAfterSeconds }: RequestFailure): Failed {
+  return { failure, retryAfterSeconds, retryAt: retryAfterSeconds === null ? null : Date.now() + retryAfterSeconds * 1000 };
+}
+
+/** What the status region reads out during a scan: its start, its checks starting, its end. */
+function scanStatus(scan: ScanState, text: UiText): string {
+  switch (scan.phase) {
+    case 'reading':
+      return text.readingWallet;
+    case 'checking':
+      return text.scanStarted(scan.rows.length);
+    case 'done': {
+      const { checked, total } = progressOf(scan);
+      return total === 0 ? text.emptyWallet : text.scanDone(checked, total);
+    }
+    case 'interrupted':
+      return text.interrupted;
+  }
+}
+
+/** True when nothing has the focus: the element that had it left the page with the view it was in. */
+function focusLost(): boolean {
+  return document.activeElement === null || document.activeElement === document.body;
+}
 
 export interface AppProps {
   /**
@@ -67,20 +101,29 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
   const [fieldError, setFieldError] = useState<FieldError | null>(
     start.kind === 'invalid' ? 'invalid_address' : null,
   );
+  const [wallet, setWallet] = useState('');
+  const [walletError, setWalletError] = useState<FieldError | null>(null);
+  const [walletsOpen, setWalletsOpen] = useState(false);
   const [view, setView] = useState<View>(
     start.kind === 'check' ? { kind: 'loading', address: start.address } : { kind: 'example' },
   );
+  const [scan, setScan] = useState<ScanState | null>(null);
   const [limitedMode, setLimitedMode] = useState(initialLimitedMode);
   const pending = useRef<AbortController | null>(null);
   const label = useRef<HTMLElement>(null);
+  const strip = useRef<HTMLElement>(null);
   const labelArea = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const walletInput = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const fieldErrorId = useId();
   const noticeId = useId();
   const examplesId = useId();
   const nightNoteId = useId();
   const checksId = useId();
+  const scanId = useId();
+  const walletInputId = useId();
+  const walletErrorId = useId();
   const text = UI_TEXT[language];
   const factName = REPORT_TEXT[language].factName;
 
@@ -99,12 +142,15 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
 
   useEffect(() => () => pending.current?.abort(), []);
 
-  // A check's frame, notice or label appears where the example was. Where that is out of sight (one
-  // column, below the form) the page brings it up; a new label also takes the focus, so a screen
-  // reader starts reading it. The focus itself never scrolls: a label is taller than most screens.
+  // A check's frame, notice or label, or a scan's strip, appears where the example was. Where that
+  // is out of sight (one column, above or below the form) the page brings it up; a new label also
+  // takes the focus, so a screen reader starts reading it. The focus itself never scrolls: a label is
+  // taller than most screens. A scan's rows change with each event, but the view only once. The strip
+  // takes the focus only from a button that went away with the old view ("Scan it instead?").
   useEffect(() => {
     if (view.kind === 'example') return;
     if (view.kind === 'done') label.current?.focus({ preventScroll: true });
+    if (view.kind === 'scan' && focusLost()) strip.current?.focus({ preventScroll: true });
     const area = labelArea.current;
     if (area === null) return;
     const { top } = area.getBoundingClientRect();
@@ -114,25 +160,53 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
     }
   }, [view]);
 
-  /** Asks the API and shows the answer. The label area already shows the loading frame. */
-  async function fetchCheck(target: string) {
+  /** Starts a request in place of any other (a check or a scan): the newest one wins. */
+  function takeOver(): AbortController {
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
+    return controller;
+  }
+
+  /** Asks the API and shows the answer. The label area already shows the loading frame. */
+  async function fetchCheck(target: string) {
+    const controller = takeOver();
     try {
       const outcome = await requestCheck(target, { signal: controller.signal });
       if (outcome.ok) {
         setLimitedMode(outcome.check.limitedMode);
         setView({ kind: 'done', check: outcome.check });
       } else {
-        const { failure, retryAfterSeconds } = outcome;
-        const retryAt = retryAfterSeconds === null ? null : Date.now() + retryAfterSeconds * 1000;
-        setView({ kind: 'failed', address: target, failure, retryAfterSeconds, retryAt });
+        setView({ kind: 'failed', address: target, looksLikeWallet: outcome.looksLikeWallet, ...failedFrom(outcome) });
       }
     } catch {
-      // Aborted: a newer check replaced this one, or the page closed.
+      // Aborted: a newer check or scan replaced this one, or the page closed.
     } finally {
       if (pending.current === controller) pending.current = null;
+    }
+  }
+
+  /** Streams a scan into the strip: each token's row fills in as its check ends. */
+  async function fetchScan(target: string) {
+    const controller = takeOver();
+    const current = () => pending.current === controller;
+    try {
+      const outcome = await requestScan(
+        target,
+        (event) => {
+          if (!current()) return;
+          if (event.type === 'start') setLimitedMode(event.limitedMode);
+          setScan((state) => (state === null ? state : applyScanEvent(state, event)));
+        },
+        { signal: controller.signal },
+      );
+      if (!current()) return;
+      if (outcome.ok) setScan((state) => (state === null ? state : endScan(state)));
+      else setView({ kind: 'scanFailed', wallet: target, ...failedFrom(outcome) });
+    } catch {
+      // Aborted: a newer check or scan replaced this one, or the page closed.
+    } finally {
+      if (current()) pending.current = null;
     }
   }
 
@@ -157,13 +231,37 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
     // The same address is already being checked: a second press changes nothing.
     if (view.kind === 'loading' && view.address === target) return;
     window.history.replaceState(window.history.state, '', searchWith(window.location.search, target));
+    setScan(null);
     setView({ kind: 'loading', address: target });
     void fetchCheck(target);
+  }
+
+  function startScan(raw: string) {
+    const target = raw.trim();
+    setWallet(target);
+    if (!isSolanaAddress(target)) {
+      setWalletError(target === '' ? 'empty' : 'invalid_address');
+      walletInput.current?.focus();
+      return;
+    }
+    setWalletError(null);
+    // The same wallet is already being scanned: a second press changes nothing.
+    const running = scan !== null && (scan.phase === 'reading' || scan.phase === 'checking');
+    if (view.kind === 'scan' && view.wallet === target && running) return;
+    window.history.replaceState(window.history.state, '', withoutAddress(window.location));
+    setScan(newScan(target));
+    setView({ kind: 'scan', wallet: target });
+    void fetchScan(target);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     startCheck(address);
+  }
+
+  function submitScan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    startScan(wallet);
   }
 
   function chooseLanguage(option: ReportLanguage) {
@@ -173,7 +271,16 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
 
   const addressFailure = view.kind === 'failed' && ADDRESS_FAILURES.has(view.failure);
   const describedBy = fieldError !== null ? fieldErrorId : addressFailure ? noticeId : undefined;
-  const showsLabel = view.kind === 'example' || view.kind === 'done';
+  const walletFailure = view.kind === 'scanFailed' && WALLET_FAILURES.has(view.failure);
+  const walletDescribedBy = walletError !== null ? walletErrorId : walletFailure ? noticeId : undefined;
+  // The example, a label and the strip end with the attribution and the disclaimer themselves.
+  const showsLabel = view.kind === 'example' || view.kind === 'done' || view.kind === 'scan';
+  const status =
+    view.kind === 'loading'
+      ? `${text.loadingLine}${limitedMode ? ` ${text.slowLine}` : ''}`
+      : view.kind === 'scan' && scan !== null
+        ? scanStatus(scan, text)
+        : '';
 
   return (
     <div className="page">
@@ -261,7 +368,7 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
 
         <div ref={labelArea} className="label-area">
           <p className="sr-only" role="status">
-            {view.kind === 'loading' ? `${text.loadingLine}${limitedMode ? ` ${text.slowLine}` : ''}` : ''}
+            {status}
           </p>
           {view.kind === 'example' && <FactsLabel check={EXAMPLE_CHECK} language={language} example />}
           {view.kind === 'loading' && (
@@ -276,10 +383,87 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
               noticeId={noticeId}
               address={view.address}
               onRetry={() => startCheck(view.address)}
+              action={
+                view.failure === 'not_a_token' && view.looksLikeWallet
+                  ? { label: text.scanInstead, onClick: () => startScan(view.address) }
+                  : null
+              }
             />
           )}
           {view.kind === 'done' && <FactsLabel ref={label} check={view.check} language={language} />}
+          {view.kind === 'scan' && scan !== null && (
+            <LabelStrip ref={strip} scan={scan} language={language} onScanAgain={() => startScan(scan.wallet)} />
+          )}
+          {view.kind === 'scanFailed' && (
+            <NoticeLabel
+              kind="scan"
+              language={language}
+              failure={view.failure}
+              retryAfterSeconds={view.retryAfterSeconds}
+              retryAt={view.retryAt}
+              noticeId={noticeId}
+              address={view.wallet}
+              onRetry={() => startScan(view.wallet)}
+              action={
+                view.failure === 'not_a_wallet'
+                  ? { label: text.checkInstead, onClick: () => startCheck(view.wallet) }
+                  : null
+              }
+            />
+          )}
         </div>
+
+        <section className="scan" aria-labelledby={scanId}>
+          <h2 id={scanId}>{text.scanHeading}</h2>
+          <p className="scan-intro">{text.scanIntro}</p>
+          <form className="check-form" onSubmit={submitScan} noValidate>
+            <label htmlFor={walletInputId}>{text.walletLabel}</label>
+            <div className="field">
+              <input
+                ref={walletInput}
+                id={walletInputId}
+                name="wallet"
+                value={wallet}
+                onChange={(event) => {
+                  setWallet(event.target.value);
+                  setWalletError(null);
+                }}
+                placeholder={text.walletPlaceholder}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="go"
+                aria-invalid={walletError !== null || walletFailure}
+                aria-describedby={walletDescribedBy}
+              />
+              <button type="submit">{text.scanButton}</button>
+            </div>
+            {walletError !== null && (
+              <p id={walletErrorId} className="field-error" role="alert">
+                {text.scanFailure(walletError, null)}
+              </p>
+            )}
+          </form>
+          <div className="connect">
+            <p className="connect-line">
+              <span>{text.orConnect}</span>
+              <button
+                type="button"
+                className="button button-secondary"
+                aria-expanded={walletsOpen}
+                onClick={() => setWalletsOpen((open) => !open)}
+              >
+                {text.connectButton}
+              </button>
+            </p>
+            {walletsOpen && (
+              <Suspense fallback={<p className="wallets-status">{text.walletsLoading}</p>}>
+                <WalletConnect language={language} onAddress={startScan} onClose={() => setWalletsOpen(false)} />
+              </Suspense>
+            )}
+          </div>
+        </section>
 
         <section className="checks" aria-labelledby={checksId}>
           <h2 id={checksId}>{text.checksHeading}</h2>

@@ -11,17 +11,20 @@ A security assistant for Solana tokens. You enter a token address. The app compu
 - **Exit liquidity, not headline liquidity.** Only the trusted side of a pool counts (SOL, USDC, USDT and liquid staking SOL), and only pools traded in the last 24 hours, so wash-traded and stale pools cannot make a token look safer.
 - **Honest about missing data.** Missing data is shown as "unknown" with a confidence and a min-max range; it never makes a token look safer.
 - **Mint and freeze authority from the chain.** When CoinGecko leaves them empty, they are read from the token's mint account over Solana RPC.
+- **Wallet scan.** Paste a wallet address, or connect Phantom, Solflare or Jupiter (read only: nothing is ever signed), and every token in the wallet is checked in one go. The results arrive one by one on a "Wallet Facts" strip: one row per token with its verdict and the marks of the label's seven main rows, riskiest first; a row opens to the token's full label.
 - **A simple web page.** Paste an address and get a "Token Facts" label: the verdict and score, then one row per finding with its mark; open a row for what it means and its source, rule and threshold. A first visit shows a recorded example (NIGHT, after its liquidity was pulled), and `?t=<address>` links straight to a check. It starts in Turkish for a browser set to Turkish and in English otherwise, and switches language without a new check.
 
 ## Screenshots
 
 **The recorded example.** A first visit shows this check of NIGHT, made a day after its liquidity was pulled, before you check anything yourself.
 
-![Token Guard on a desktop screen with the recorded NIGHT example: very high risk, 80 out of 100. Exit liquidity is less than $1, the top 10 wallets hold 100% of the supply, and the volume row reads $690K volume against less than $1 of liquidity.](docs/screenshots/desktop-night.png)
+![Token Guard on a desktop screen with the recorded NIGHT example: very high risk, 80 out of 100. Exit liquidity is less than $1, the top 10 wallets hold 100% of the supply, and the volume row reads $690K volume against less than $1 of liquidity. On the left, under the token box, the wallet scan: a box for a wallet address and a Connect wallet button.](docs/screenshots/desktop-night.png)
 
-**A live check.** Bonk, checked through the API: low risk, with the figure and the mark of every row.
+**A live check.** Bonk, checked through the API: the verdict, then the figure and the mark of every row. The figures change with the market; these are from the time below.
 
-![The Token Facts label for Bonk on a desktop screen: low risk, 19 out of 100. Exit liquidity is $230,461 and the top 10 wallets hold 40.8%, both marked as risk signs; minting and freezing rights are closed.](docs/screenshots/desktop-bonk.png)
+![The Token Facts label for Bonk on a desktop screen, from a live check: the verdict in its band colour with the score, the advice, then every row with its figure and mark, and the time of the check at the foot.](docs/screenshots/desktop-bonk.png)
+
+*Taken 6 Dec 2026, 14:55 UTC.*
 
 **On a phone.** The same NIGHT label at 390 px wide.
 
@@ -33,7 +36,7 @@ A security assistant for Solana tokens. You enter a token address. The app compu
 
 ## Status
 
-The risk engine, the two-layer (summary + details) English/Turkish report, the API and the web page are ready. The wallet scan and the optional LLM summary are next.
+The risk engine, the two-layer (summary + details) English/Turkish report, the API, the web page and the wallet scan are ready. Every report text comes from templates; there is no LLM layer.
 
 ## Running
 
@@ -58,14 +61,23 @@ npm run dev -w @token-guard/web   # open http://localhost:5173; /api requests go
 
 It also runs without a key. In that case **limited mode** kicks in, and every output says so clearly. Limited mode is slow, about 45 seconds a check, because the keyless public API allows only about 4 calls a minute per IP, so the client spaces its calls 15 seconds apart. To try limited mode while a key is in `.env`, start the API with `FORCE_LIMITED_MODE=1` (for example `FORCE_LIMITED_MODE=1 npm run dev -w @token-guard/api` in bash).
 
-`SOLANA_RPC_URL` is optional, but recommended. Each check first reads the address's mint account over Solana RPC: a wallet or program address is turned away with a clear message, and a mint or freeze authority that CoinGecko leaves empty is read from it. Without it, such an authority stays "unknown". Provider URLs can contain a key, so this value is treated as a secret too.
+`SOLANA_RPC_URL` is optional for token checks, but recommended, and needed for wallet scans (see [How Solana is used](#how-solana-is-used)). Without it, a mint or freeze authority that CoinGecko leaves empty stays "unknown", and the scan answers `scan_unavailable`. Provider URLs can contain a key, so this value is treated as a secret too.
 
 ## API
 
 - `GET /api/health`: `{ "status": "ok", "limitedMode": false }`.
 - `GET /api/check/<address>`: the score, band, confidence and range, and the report in English and Turkish.
-- Errors: `{ "error": { "code", "message" } }` with the codes `invalid_address` (400), `not_a_token` (422: the address holds no token mint), `rate_limited` (429, `Retry-After`), `not_found` (404), `bad_request` (400) and `internal_error` (500).
-- Each client IP can start `API_RATE_LIMIT_PER_MIN` checks a minute (default 10). Upstream, the server makes at most `COINGECKO_RATE_LIMIT_PER_MIN` CoinGecko calls a minute (default 400 with a key, from the config).
+- `POST /api/scan` with `{ "address": "<wallet address>" }`: a `text/event-stream`, so results arrive while the scan runs. It sends `start` (the tokens it will check, how many the wallet holds and how many are left out), then a `result` (a check, as above) or a `failure` for each token as its check ends, then `done`. A queue on the server runs up to 4 checks at once with a key (1 without), shares a check between scans that ask for the same token and keeps it for 5 minutes; every CoinGecko call still goes through the same budget. Tokens still waiting are dropped when the browser goes away.
+- Errors: `{ "error": { "code", "message" } }` with the codes `invalid_address` (400), `not_a_token` (422: the address holds no token mint; with `"looksLikeWallet": true` when it is a wallet, which the page offers to scan), `not_a_wallet` (422: a scan was asked for a token mint), `scan_unavailable` (503: no `SOLANA_RPC_URL`), `wallet_unreadable` (502: Solana RPC did not give the token accounts), `rate_limited` (429, `Retry-After`), `not_found` (404), `bad_request` (400) and `internal_error` (500).
+- Each client IP can start `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, counted apart, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans a minute (default 1). Upstream, the server makes at most `COINGECKO_RATE_LIMIT_PER_MIN` CoinGecko calls a minute (default 400 with a key, from the config).
+
+## How Solana is used
+
+Every Solana call goes through the API server: the browser never sees the RPC URL, and the server never logs it.
+
+- **Reading the mint account.** Before any CoinGecko call, a check reads the address's account (`getAccountInfo`, `jsonParsed`). No account, or an account that is not an SPL Token or Token-2022 mint (a wallet, a program, a token account), ends the check with `not_a_token`, and CoinGecko is never called. An account the System Program owns is a wallet's, so the page offers to scan it instead. The same read fills in a mint or freeze authority that CoinGecko leaves empty: `null` means it was given up for good. The report names the source: "Solana RPC (mint account)".
+- **Connecting a wallet.** "Connect wallet" uses `@solana/wallet-adapter` with Wallet Standard, so Phantom, Solflare, Jupiter and any other Standard wallet in the browser are listed (on Android, also the Solana Mobile wallet adapter). It reads the wallet's public address and nothing else: it never asks the wallet to sign a message or a transaction, and never sends one (a test checks the web code for it). The wallet code is loaded only when the button is pressed. A wallet is not needed: any wallet address can be pasted instead.
+- **Reading the token accounts.** A scan reads the wallet's token accounts (`getTokenAccountsByOwner`, `jsonParsed`, once for SPL Token and once for Token-2022) and adds them up by mint. Empty accounts and NFTs (0 decimals and an amount of 1) are skipped. Up to 25 tokens are checked (`walletScan.maxTokens` in the config; 3 in limited mode). When the wallet holds more, the largest by dollar value are checked, priced with CoinGecko's onchain token price endpoint, and the strip says how many were left out. A price only chooses which tokens are checked; it never enters a score.
 
 ## Report
 

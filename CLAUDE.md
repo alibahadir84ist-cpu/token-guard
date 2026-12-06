@@ -14,7 +14,7 @@ Token Guard is a security assistant for Solana tokens. The user enters a Solana 
 
 1. **packages/core**: CoinGecko client, risk engine and report generator. The API server uses this package.
 2. **apps/api**: A small Express server (`GET /api/health`, `GET /api/check/:address`). The web page sends the address here, and the server calls core. The CoinGecko key and the Solana RPC URL live **only here**.
-3. **apps/web**: A simple web page with Vite + React. It has an address box, example chips, a "Token Facts" label ("Token Künyesi") and a TR/EN switch. A Solana wallet will also be connected (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter), and every SPL token in the wallet will be scanned in one go. The web page **never** goes to CoinGecko directly; it imports only `@token-guard/core/browser`.
+3. **apps/web**: A simple web page with Vite + React. It has an address box, example chips, a "Token Facts" label ("Token Künyesi") and a TR/EN switch. A wallet can be scanned too: by pasting its address, or by connecting it (`@solana/wallet-adapter`, Wallet Standard; Phantom, Solflare, Jupiter; read only), and every token in it is checked in one go on a "Wallet Facts" strip ("Cüzdan Künyesi"). The web page **never** goes to CoinGecko directly; it imports only `@token-guard/core/browser`.
 
 ## Folder structure
 
@@ -38,7 +38,9 @@ token-guard/
 │  ├─ src/risk/score.ts         # findings -> score, band, confidence, min-max range, floors
 │  ├─ src/risk/engine.ts        # assessToken(snapshot) -> RiskAssessment
 │  ├─ src/solana/address.ts     # base58 address validation
-│  ├─ src/solana/rpc.ts         # Solana JSON-RPC: mint account (getAccountInfo): is it a token, and the authorities CoinGecko leaves empty
+│  ├─ src/solana/rpc.ts         # Solana JSON-RPC: mint account (getAccountInfo): is it a token (or a wallet), the authorities CoinGecko leaves empty;
+│  │                            #   a wallet's token accounts (getTokenAccountsByOwner, SPL Token + Token-2022) -> walletHoldings()
+│  ├─ src/wallet/scan.ts        # planWalletScan(client, rpc, wallet): holdings -> at most walletScan.maxTokens, the largest by dollar value
 │  ├─ src/env.ts                # loads <repo root>/.env, builds the client
 │  ├─ src/attribution.ts        # "Data provided by CoinGecko" + link
 │  ├─ src/report/glossary.ts    # ALL user-facing TR/EN report wording (bands, rules, unknown reasons, lines)
@@ -46,16 +48,18 @@ token-guard/
 │  ├─ src/report/report.ts      # buildReport(assessment, lang) -> TokenReport { token, summary, details }; each item's label row (ReportItem.fact); renderReportText()
 │  ├─ src/report/token-check.ts # toTokenCheck(assessment) -> TokenCheck: headline figures + the report in TR and EN (the API's answer)
 │  ├─ src/check.ts              # checkToken(client, address, { solanaRpc }): mint account first (NotATokenError), snapshot -> assessment -> TokenCheck
-│  ├─ src/api-contract.ts       # JSON shapes shared by apps/api and apps/web (error codes, health)
+│  ├─ src/api-contract.ts       # JSON shapes shared by apps/api and apps/web (error codes, health, scan events)
 │  ├─ src/browser.ts            # Node-free entry `@token-guard/core/browser` for apps/web: no env.ts, no API clients
 │  ├─ scripts/fetch-raw.ts      # prints raw CoinGecko data for one token
 │  ├─ scripts/assess.ts         # runs the risk engine on tokens, prints findings + comparison table
 │  ├─ scripts/report.ts         # prints TR/EN reports, live or from saved `assess --json` output
-│  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/, test/solana/
-├─ apps/api/                    # Express: src/app.ts (routes, tokenChecker), rate-limit.ts, settings.ts, errors.ts, server.ts; test/
+│  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/, test/solana/, test/wallet/
+├─ apps/api/                    # Express: src/app.ts (routes, tokenChecker), rate-limit.ts, settings.ts, errors.ts, server.ts,
+│                               #   check-queue.ts (shared check queue and cache), scan.ts (POST /api/scan event stream); test/
 └─ apps/web/                    # Vite + React: src/App.tsx (page, states, ?t= links), FactsLabel.tsx (the label), LabelStates.tsx (loading frame, notices),
                                 #   RiskMark.tsx, facts.ts (row order, marks, UTC time), share.ts (?t=, short address), example.ts (recorded NIGHT),
-                                #   api.ts, i18n.ts (page wording EN/TR), styles.css; test/
+                                #   api.ts, i18n.ts (page wording EN/TR), styles.css, LabelStrip.tsx (the wallet strip),
+                                #   WalletConnect.tsx (wallet adapter, loaded on demand), scan.ts (stream reader, scan state, strip order); test/
 ```
 
 ## Commands (from the repo root)
@@ -103,9 +107,24 @@ token-guard/
 - **Is it a token?** With `SOLANA_RPC_URL` set, `checkToken` reads the mint account before any CoinGecko call. No account, or an account that is not an SPL Token or Token-2022 mint (a wallet, a program, a token account), throws `NotATokenError` and nothing is checked. Any other RPC failure (rate limit, network) leaves the question open and the check goes on. The account read is passed to the snapshot, so it is read once per check.
 - **Mint and freeze authority:** CoinGecko's `"yes"` / `"no"` answer is used first. If CoinGecko leaves the field empty and `SOLANA_RPC_URL` is set, the mint account is read from Solana RPC (`getAccountInfo`, jsonParsed; SPL Token and Token-2022). `null` means the authority was removed (closed). The source is written in the report as "Solana RPC (mint account)" (note code `AUTHORITY_FROM_RPC`). If neither source has it, the report says "unknown"; it is never taken as closed.
 
-### LLM summary (optional)
-- If `ANTHROPIC_API_KEY` is set, an LLM writes the report text more naturally, but uses **only the figures the engine gives**.
-- If it is not set, the template-based report is used. The app works **fully without an LLM**.
+### Wallet scan (`walletScan` in `config.ts`)
+- **Two ways in:** a pasted wallet address (no wallet needed: the jury may have none), or "Connect wallet".
+  - `WalletConnect.tsx` is loaded with `lazy()` only after the button is pressed. `WalletProvider` with Wallet Standard, `autoConnect={false}`; text-only buttons for the wallets that are `Installed` or `Loadable`.
+  - **Read only:** it takes the `publicKey` and nothing else, and never calls a `sign*` method or `sendTransaction` (`apps/web/test/read-only.test.ts`).
+- **A wallet pasted in the token box:** the mint account read finds an account the System Program owns, so `NotATokenError` has kind `wallet` and the API adds `looksLikeWallet: true` to `not_a_token`. The notice then offers "This looks like a wallet. Scan it instead?". The other way round, `not_a_wallet` offers "This is a token. Check it instead?".
+- **Reading the wallet:** `getTokenAccountsByOwner` once per token program, summed by mint with BigInt. Zero balances and NFTs (0 decimals, a raw amount of 1) are skipped. An account entry that cannot be read fails the whole read (`wallet_unreadable`): a wallet is never shown with tokens silently missing. An address with no account at all is scanned (a wallet without SOL can hold tokens); a token mint is refused (`not_a_wallet`).
+- **Which tokens:** at most `walletScan.maxTokens` (pro 25, keyless 3: the public API takes 4 calls a minute). When the wallet holds more, the token price endpoint (batches of `priceBatchSize`, the documented 100 / 30) ranks the holdings by dollar value, unpriced ones last; with no price at all the first ones are taken (`selection: unranked`). The strip says how many were left out. A price never enters a check or a score.
+- **Server:** `POST /api/scan` answers a `text/event-stream`: `start`, then a `result` or a `failure` per token as its check ends, then `done`, with a heartbeat comment every 15 s.
+  - `CheckQueue` runs `concurrentChecks` checks at once (pro 4, keyless 1), shares a check between scans, keeps a finished one for `checkCacheTtlSeconds` (300) and never keeps a failed one. Checks still waiting are dropped when the client goes away (`res` close).
+  - Each client IP may start `API_SCAN_RATE_LIMIT_PER_MIN` scans a minute (default `walletScan.scansPerMinute`, 1), counted apart from token checks. The address is validated and the Solana RPC checked for before the limit counts a scan.
+  - One log line per scan, with the wallet shortened ("3sNB…ypn6"); never a full wallet address. A token check refused with `not_a_token` logs its address short too: it may be a wallet (one that never held SOL has no account at all).
+- **The strip** (`LabelStrip.tsx`, a real `<table>`): one row per token with its name and short mint (the row's disclosure button), the verdict (band colour with the score; "?" when unrated) and the marks of the label's seven main rows in the label's order (`rowMarks`: a rule the report does not carry is ?).
+  - Order: checked tokens by risk (the score; an unrated token by the top of its range), then the waiting ones, then the failed ones.
+  - The heavy rule is the progress bar, with "12 / 25 checked" under it; screen readers hear the start and the end only.
+  - A row opens to the token's full label (`FactsLabel nested`). The strip ends with its legend, the attribution and the disclaimer.
+
+### No LLM layer (out of scope)
+- By the user's decision (2026-12-06) there is no LLM layer: every report text comes from the templates in `glossary.ts`, and the app needs no AI key (`ANTHROPIC_API_KEY` was taken out of `.env.example`).
 
 ### Keys and security (a leaked key gets the project disqualified from the hackathon)
 - Keys live **only in `.env`**. `.env` is in `.gitignore`. The repo holds only `.env.example`, with fake values.
@@ -127,10 +146,10 @@ token-guard/
 - Reports carry a short disclaimer line: this is a security tool, **not investment advice**.
 
 ### Report (`src/report/`)
-- It is template-based and uses only the figures in `RiskAssessment`. `TokenReport` has two layers: `summary` (the default view) and `details`; the future LLM layer will use the same structure. The attribution (`attribution`) and the disclaimer (`disclaimer`) sit under both views. `token` is the title's name and symbol alone ("Unknown token" without them), for the label's token line.
+- It is template-based and uses only the figures in `RiskAssessment`. `TokenReport` has two layers: `summary` (the default view) and `details`. The attribution (`attribution`) and the disclaimer (`disclaimer`) sit under both views. `token` is the title's name and symbol alone ("Unknown token" without them), for the label's token line.
 - Every item also carries its label row, `ReportItem.fact` (`ReportFact`): name, technical term, value, mark, statement, floor note, source, rule and threshold in separate fields, from the same figures as its `text`. `details.confidenceNote` is the share of the check that could be run (and the range when it is shown).
   - The row names stay plain ("Minting right", "Basma yetkisi"). `term` (`factTerm` in the glossary) is the English technical term behind such a name, in both languages ("mint authority", "freeze authority"); the web shows it in parentheses on an open row and in "What we check".
-  - The "Volume vs. exit liquidity" value is always both amounts in compact dollars, rounded down (`format.usdCompact`): "$690K volume / $230K liquidity", "$1.7M volume / < $1 liquidity". The ratio stays in the statement and the threshold.
+  - The "Volume vs. exit liquidity" value is always both amounts in compact dollars, rounded down (`format.usdCompact`): "$690K volume / $230K liquidity", "$1.7M volume / < $1 liquidity". Turkish writes the scale as a word before "$", since "B" would read as "milyar": "hacim 690 bin $ / likidite 230 bin $", "1,2 mn $", "3,4 mr $" (`dollarsCompact` in the glossary; the user's decision, 2026-12-06). The ratio stays in the statement and the threshold.
 - The **summary** is written in plain language. It has no technical terms such as source, rule, threshold, confidence, range or endpoint names. Its parts:
   - the title: the token's name and symbol, or "Unknown token" / "Bilinmeyen token" without them (the address has its own line and is never shown as a name),
   - a one-sentence verdict: the band, the score and the reasons of triggered floors; if missing data could raise the band, the top of the range is added too,
@@ -156,27 +175,32 @@ token-guard/
 - All report text shown to users lives in `glossary.ts`. Turkish templates never attach a suffix to a number ("Label: value") and speak to the reader as "sen".
 - The report carries the headings of its detail lists (`details.sectionHeadings`), so the CLI and the web word them the same without the glossary.
 - Lower bounds (age, dollars, duration) are rounded down. A figure that is not carried is written as "unknown".
+- Whole dollars: "$22,942,609" in English, "22.942.609 $" in Turkish, the sign after the amount as in the compact form (`dollars` in the glossary; the user's decision, 2026-12-06).
 
 ### API and web page (`apps/api`, `apps/web`)
 - `GET /api/health` answers `{ status: 'ok', limitedMode }`. `GET /api/check/:address` answers a `TokenCheck`: the headline figures and the report in TR and EN, so switching the language needs no new request.
-- Errors have one shape, `{ error: { code, message, retryAfterSeconds? } }` (`api-contract.ts`):
+- Errors have one shape, `{ error: { code, message, retryAfterSeconds?, looksLikeWallet? } }` (`api-contract.ts`):
   - `invalid_address` (400): checked as base58 before any check;
-  - `not_a_token` (422): Solana RPC shows no token mint at the address (`NotATokenError`); CoinGecko is not called;
+  - `not_a_token` (422): Solana RPC shows no token mint at the address (`NotATokenError`); CoinGecko is not called. `looksLikeWallet: true` when the address is a wallet;
+  - `not_a_wallet` (422): a scan was asked for a token mint;
+  - `scan_unavailable` (503): the server has no `SOLANA_RPC_URL`, so it cannot read a wallet;
+  - `wallet_unreadable` (502): Solana RPC did not give the wallet's token accounts;
   - `rate_limited` (429, with `Retry-After`);
   - `not_found` (404) and `bad_request` (400, e.g. a malformed URL);
   - `internal_error` (500): the client gets no details; the server logs the error.
-- Rate limit: a fixed window per client IP, `API_RATE_LIMIT_PER_MIN` checks a minute (default 10); `/api/health` is not limited. The CoinGecko client still paces the upstream calls on its own (`COINGECKO_RATE_LIMIT_PER_MIN`). Express trusts no proxy, so behind a reverse proxy every client would share one IP: a deployment must set this up first.
-- The server wires Solana RPC (`SOLANA_RPC_URL`) into every check and says at startup when it is missing. It logs one line per check (address, score, band, time) and never an env value. Every answer has `Cache-Control: no-store`.
+- Rate limit: a fixed window per client IP, `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, apart from them, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans (default 1); `/api/health` is not limited. The CoinGecko client still paces the upstream calls on its own (`COINGECKO_RATE_LIMIT_PER_MIN`). Express trusts no proxy, so behind a reverse proxy every client would share one IP: a deployment must set this up first.
+- The server wires Solana RPC (`SOLANA_RPC_URL`) into every check and every scan, and says at startup when it is missing (wallet scans are then unavailable). It logs one line per check (address, score, band, time) and never an env value. Every answer has `Cache-Control: no-store`.
 - `apps/web` imports only `@token-guard/core/browser`. `packages/core/test/browser.test.ts` checks that its runtime imports reach no Node module, no `env.ts` and no CoinGecko or RPC client.
 - The page's own wording (form, status lines, errors, the empty box) lives in `apps/web/src/i18n.ts`, with the start language (`preferredLanguage`: saved choice, then `navigator.language`) and `rememberLanguage` (localStorage, in try/catch). Turkish speaks as "sen", and no text says "safe" (tested). `index.html` has `translate="no"` and `<meta name="google" content="notranslate">`, so a browser does not machine-translate the page over its own TR/EN switch. The report's wording comes from the API. The shared disclaimer is `DISCLAIMER_TEXT` in `glossary.ts`.
-- The label (`FactsLabel.tsx`) shows, top to bottom: the token line and the short address with copy buttons, the verdict (band colour, mark and score), the advice, the data-gap and limited-mode lines, then one row per finding in a fixed order (`facts.ts`: seven main rows, then "Other signals"), the legend of the marks it uses, and its foot (data time in UTC, attribution, disclaimer). A row opens to what it means, its statement and its source, rule and threshold. The confidence note sits under the label. The page shows the attribution and the disclaimer at its foot only while no label is shown. Colour means risk only (red, amber always under black, blue for low); no green, no ✓, no grey text.
+- The label (`FactsLabel.tsx`) shows, top to bottom: the token line and the short address with copy buttons, the verdict (band colour, mark and score), the advice, the data-gap and limited-mode lines, then one row per finding in a fixed order (`facts.ts`: seven main rows, then "Other signals"), the legend of the marks it uses, and its foot (data time in UTC, attribution, disclaimer). A row opens to what it means, its statement and its source, rule and threshold. The confidence note sits under the label. The page shows the attribution and the disclaimer at its foot only while no label or wallet strip is shown. Colour means risk only (red, amber always under black, blue for low); no green, no ✓, no grey text.
 - A first visit shows the recorded NIGHT check (`fixtures/demo/night-after-dec06-0921-pro.json`: pro key and Solana RPC, every rule with data) under a dated "Example, recorded …" strip, with its verdict in outline. The older recordings stay for the tests. `?t=<address>` checks that address on load; "Copy link" copies such a link. While a check runs, the label's frame (with the short address) stands in its place; failures are notices in the same frame, in ink only.
 - Fonts are bundled through `@fontsource` (Archivo Variable with its width axis, Fragment Mono for addresses); the page loads nothing from a CDN.
 
 ### Way of working
 - Work in small, working steps. At the end of each phase, run `npm run check`, summarize what was done in 2-3 sentences and **stop**. Do not move to the next phase without the user's approval.
 - Ideas may be taken from the Builder Kit examples, but copying and repainting them is forbidden (the jury rejects it).
-- Commit only when the user asks.
+- Commit only when the user asks. The user pushes.
+- Local tool and agent folders never enter a commit: `.gitignore` ignores every dot-folder at the root (except `.github/` and `.vscode/`), `skills/`, `skills-lock.json` and `data/` (the user's decision, 2026-12-06). Never `git add -A` or `git add .`; add files by name.
 
 ## Technical notes
 
@@ -214,7 +238,7 @@ token-guard/
   - limited mode tried live; keyless requests set to the measured rate.
 
   *Approved (2026-12-05).* Showing limited mode in the UI comes in later phases.
-- [x] **Phase 3:** TR/EN report module (`report/glossary.ts`, `format.ts`, `report.ts`), `report` CLI and its tests. Findings also carry the matched threshold step structurally (`Finding.step`). No LLM layer yet; it will stay optional. *Approved (2026-12-05).*
+- [x] **Phase 3:** TR/EN report module (`report/glossary.ts`, `format.ts`, `report.ts`), `report` CLI and its tests. Findings also carry the matched threshold step structurally (`Finding.step`). No LLM layer (later taken out of scope). *Approved (2026-12-05).*
 - [x] **Phase 3 fixes:**
   - two-layer report (summary + details),
   - no jargon in the summary,
@@ -237,7 +261,7 @@ token-guard/
   - advice sentences by floor reason, an "empty box" message;
   - `FORCE_LIMITED_MODE`, limited mode tried in the browser.
 
-  *Waiting for the user's approval.*
+  *Approved (2026-12-06).*
 - [x] **Phase 4 redesign:** the summary card replaced by the "Token Facts" / "Token Künyesi" label, by the user's decisions (2026-12-06): row fields in core (`ReportItem.fact`, `TokenReport.token`), ✕ for a floor or a level of at least `facts.severeLevel`, the recorded NIGHT example on a first visit, `?t=` links, web-design-guidelines audit. Screenshots taken at 1280 px and 390 px. *Approved (2026-12-06)*, with these last changes:
   - `TokenReport.token` approved;
   - technical terms in parentheses on an open row and in "What we check" ("Minting right (mint authority)");
@@ -245,4 +269,13 @@ token-guard/
   - the label's advice never repeats the band's name (`advice.labelText`); the CLI text is unchanged;
   - the volume row always shows both amounts;
   - screenshots in `docs/screenshots/`, used in the README.
-- [ ] Next phases: optional LLM layer, wallet scan
+- [x] **Phase 5:** wallet scan.
+  - first, by the user's decisions (2026-12-06): Phase 4 approved; no LLM layer (out of scope); Turkish compact dollars as "690 bin $", "1,2 mn $", "3,4 mr $"; a private GitHub repo as a backup;
+  - core: token accounts over Solana RPC (`getTokenAccountsByOwner`), wallet detection (`looksLikeWallet`), `planWalletScan` with the token price endpoint (verified live, docs/endpoints.md Note 12);
+  - API: `POST /api/scan` as an event stream, `CheckQueue`, a scan limit per IP;
+  - web: the "Wallet Facts" strip, the paste and connect ways in, "Scan it instead?" on a wallet pasted as a token;
+  - README "How Solana is used";
+  - tried live in the browser: the user's wallet (empty on mainnet) and, by the user's choice, a public wallet with 30 tokens (25 checked, 5 left out); fixes after the test: one-line names, no "0 / 0 checked", focus after "Scan it instead?", short addresses in every not-a-token log line.
+
+  *Approved (2026-12-06)*, with: Turkish whole dollars as "22.942.609 $"; `desktop-bonk.png` retaken, with its capture time under it and no live figures in the README text; local folders in `.gitignore`.
+- Out of scope: the LLM layer (the user's decision, 2026-12-06).

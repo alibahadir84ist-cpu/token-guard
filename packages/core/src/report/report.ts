@@ -7,7 +7,7 @@
  * Every finding also comes as a label row (`ReportItem.fact`): a short name, its figure in words and
  * a mark, with the floor note, source, rule and threshold apart, for the web page's "Token Facts".
  * Template based and deterministic: every number comes from the assessment's findings, every word
- * from glossary.ts. An optional LLM layer may reword the text later but must never add figures.
+ * from glossary.ts.
  */
 import { COINGECKO_ATTRIBUTION } from '../attribution';
 import { RISK_CONFIG, type RiskConfig } from '../risk/config';

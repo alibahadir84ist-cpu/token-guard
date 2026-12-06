@@ -145,8 +145,11 @@ describe('parseMintAccount', () => {
     expect(kindOf({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: null } })).toBe('not_found');
   });
 
-  it('refuses an account that a token program does not own', () => {
-    expect(kindOf(mintAnswer({ owner: '11111111111111111111111111111111' }))).toBe('not_a_mint');
+  it('refuses an account that a token program does not own, and names a wallet as one', () => {
+    // The System Program owns every plain wallet account.
+    expect(kindOf(mintAnswer({ owner: '11111111111111111111111111111111' }))).toBe('wallet');
+    // Any other program's account (here the upgradeable BPF loader's) is just not a mint.
+    expect(kindOf(mintAnswer({ owner: 'BPFLoaderUpgradeab1e11111111111111111111111' }))).toBe('not_a_mint');
   });
 
   it('refuses a token account that is not a mint', () => {

@@ -9,6 +9,9 @@ import type { RuleId, UnknownReason } from '../risk/types';
 
 export type ReportLanguage = 'tr' | 'en';
 
+/** The thousands step of a compact dollar amount: 690,531 is 690 thousand. */
+export type DollarScale = 'thousand' | 'million' | 'billion' | 'trillion';
+
 export const REPORT_LANGUAGES: readonly ReportLanguage[] = ['tr', 'en'];
 
 /** The not-investment-advice line under every report; the web page shows it under its form too. */
@@ -139,6 +142,14 @@ export const GT_SUBSCORE_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<s
 };
 
 /** Detail wording: each finding with its figure, for the full report. */
+const TR_DOLLAR_SCALE: Readonly<Record<DollarScale, string>> = {
+  thousand: 'bin',
+  million: 'mn',
+  billion: 'mr',
+  trillion: 'trilyon',
+};
+const EN_DOLLAR_SCALE: Readonly<Record<DollarScale, string>> = { thousand: 'K', million: 'M', billion: 'B', trillion: 'T' };
+
 export interface RuleWording {
   exitLiquidity: {
     value: (amount: string, atLeast: boolean) => string;
@@ -260,8 +271,19 @@ export interface ReportWording {
   dataTime: (time: string) => string;
   disclaimer: string;
   lessThanOneDollar: string;
-  /** The same in compact figures, where an amount is written as "$1.7M". */
+  /**
+   * A whole dollar amount, `amount` already rounded down and written in the reader's locale:
+   * "$22,942,609" / "22.942.609 $" (Turkish puts the sign after the amount, as in the compact form).
+   */
+  dollars: (amount: string) => string;
+  /** The same in compact figures, where an amount is written as "$1.7M" / "1,7 mn $". */
   lessThanOneDollarCompact: string;
+  /**
+   * A compact dollar amount: `amount` is already rounded down and written in the reader's locale,
+   * `scale` is null under a thousand. Turkish spells the scale out ("690 bin $"): the locale's own
+   * "B" (bin) reads as a billion to many readers.
+   */
+  dollarsCompact: (amount: string, scale: DollarScale | null) => string;
   units: {
     ratio: (value: string) => string;
     points: (value: string) => string;
@@ -390,7 +412,10 @@ const TR: ReportWording = {
   dataTime: (time) => `Veri zamanı: ${time}`,
   disclaimer: DISCLAIMER_TEXT.tr,
   lessThanOneDollar: '1 dolardan az',
-  lessThanOneDollarCompact: '<\u00A0$1',
+  dollars: (amount) => `${amount}\u00A0$`,
+  lessThanOneDollarCompact: '<\u00A01\u00A0$',
+  dollarsCompact: (amount, scale) =>
+    `${amount}\u00A0${scale === null ? '' : `${TR_DOLLAR_SCALE[scale]}\u00A0`}$`,
   units: {
     ratio: (value) => `${value} kat`,
     points: (value) => `${value} puan`,
@@ -630,7 +655,9 @@ const EN: ReportWording = {
   dataTime: (time) => `Data time: ${time}`,
   disclaimer: DISCLAIMER_TEXT.en,
   lessThanOneDollar: 'less than $1',
+  dollars: (amount) => `$${amount}`,
   lessThanOneDollarCompact: '<\u00A0$1',
+  dollarsCompact: (amount, scale) => `$${amount}${scale === null ? '' : EN_DOLLAR_SCALE[scale]}`,
   units: {
     ratio: (value) => `${value}×`,
     points: (value) => `${value} points`,

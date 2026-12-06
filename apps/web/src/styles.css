@@ -163,9 +163,10 @@ summary {
 .layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto auto 1fr;
   grid-template-areas:
     'intro label'
+    'scan label'
     'checks label';
   column-gap: 72px;
   row-gap: 56px;
@@ -183,6 +184,10 @@ summary {
 
 .checks {
   grid-area: checks;
+}
+
+.scan {
+  grid-area: scan;
 }
 
 /* Intro and form */
@@ -352,8 +357,51 @@ summary {
   padding: 10px 14px;
 }
 
+/* Scan a wallet */
+
+.scan-intro {
+  max-width: 34em;
+  margin-bottom: 20px;
+}
+
+.connect {
+  margin-top: 20px;
+}
+
+.connect-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.button-secondary {
+  background: var(--label);
+  color: var(--ink);
+}
+
+.wallets {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  max-width: 560px;
+  margin-top: 14px;
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.wallets-connected {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.chip:disabled {
+  cursor: progress;
+}
+
 /* What we check */
 
+.scan h2,
 .checks h2 {
   margin: 0 0 8px;
   font-size: 1.5rem;
@@ -797,6 +845,233 @@ summary {
   margin-top: 4px;
 }
 
+/* The wallet strip: one row per token, the label's seven main rows as columns. */
+
+/* The heavy rule fills up as the tokens are checked. */
+.strip-meter {
+  height: 10px;
+  margin-top: 14px;
+  background: var(--bar);
+}
+
+/* The fill is scaled, not sized, so its growth never lays out the page again. */
+.strip-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+  transform-origin: left center;
+}
+
+.strip-count {
+  margin-top: 8px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.strip .label-note {
+  margin-top: 6px;
+}
+
+.strip-interrupted {
+  margin-top: 12px;
+}
+
+.strip-interrupted .button {
+  margin-top: 10px;
+}
+
+.strip-table {
+  width: 100%;
+  margin-top: 14px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.strip-hint {
+  margin-bottom: 6px;
+  caption-side: top;
+  text-align: left;
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.strip-table th,
+.strip-table td {
+  padding: 0;
+}
+
+.strip-table thead th {
+  padding-bottom: 6px;
+  border-bottom: 5px solid var(--ink);
+  vertical-align: bottom;
+  text-align: left;
+  font-size: 0.875rem;
+  line-height: 1.125rem;
+  font-weight: 700;
+}
+
+.strip-table .strip-head-risk {
+  width: 52px;
+  text-align: center;
+}
+
+.strip-table .strip-head-mark {
+  width: 32px;
+  text-align: center;
+}
+
+/* Column names run upwards, as on a printed comparison chart, so seven columns fit a label's width. */
+.strip-head-mark span {
+  display: inline-block;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  line-height: 1rem;
+  font-weight: 600;
+}
+
+.strip-row + .strip-row,
+.strip-open + .strip-row {
+  border-top: 1px solid var(--ink);
+}
+
+.strip-row > th,
+.strip-row > td {
+  height: 52px;
+  vertical-align: middle;
+}
+
+.strip-token {
+  text-align: left;
+  font-weight: inherit;
+}
+
+.strip-waiting .strip-token,
+.strip-failed .strip-token {
+  padding-left: 20px;
+}
+
+.strip-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 6px 6px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.strip-row[data-open] .fact-chevron {
+  transform: rotate(45deg);
+}
+
+.strip-label {
+  display: grid;
+  min-width: 0;
+}
+
+/* One line: a long name ends in an ellipsis rather than breaking mid-word, so every row keeps its
+   height. The full name is in the row's label and in the text a screen reader reads. */
+.strip-name {
+  overflow: hidden;
+  font-weight: 700;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A short address never wraps: "DxDx…" over "mtGS" reads as two values. */
+.strip-mint {
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  white-space: nowrap;
+}
+
+.strip-checked {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .strip-checked:hover .strip-name {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+}
+
+.strip-toggle:active .strip-name {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.strip-risk,
+.strip-mark {
+  text-align: center;
+}
+
+/* The verdict on a strip row: the band's colour with the score, as on the label (.verdict-*). */
+.strip-verdict {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 34px;
+  padding: 0 6px;
+  font-size: 1.125rem;
+  line-height: 1;
+  font-weight: 800;
+  font-stretch: 87.5%;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+.strip-mark .mark {
+  vertical-align: middle;
+}
+
+.strip-bar-verdict,
+.strip-bar-mark {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.strip-bar-verdict {
+  width: 44px;
+  height: 34px;
+}
+
+.strip-bar-mark {
+  width: 18px;
+  height: 18px;
+}
+
+.strip-failure {
+  padding: 8px 0;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 700;
+}
+
+.strip-open > td {
+  padding: 2px 0 18px;
+}
+
+/* A token's label opened inside the strip: the strip is its frame, so it runs edge to edge. */
+.strip .label {
+  padding-right: 0;
+  padding-left: 0;
+  border-right: 0;
+  border-left: 0;
+}
+
+.strip .label .label-title {
+  font-size: 2.5rem;
+  line-height: 2.5rem;
+}
+
 /* Loading and notices */
 
 .bar {
@@ -847,6 +1122,14 @@ summary {
   margin-top: 16px;
 }
 
+/* An offer such as "Scan it instead?": a sentence, so it wraps on a narrow screen. */
+.notice-action {
+  display: block;
+  margin-top: 16px;
+  white-space: normal;
+  text-align: left;
+}
+
 .countdown {
   font-variant-numeric: tabular-nums;
 }
@@ -873,8 +1156,13 @@ summary {
   /* Out and back once (2.8 s), then still at full strength: motion that starts by itself stops
      within 5 seconds (WCAG 2.2.2). */
   .bar,
-  .verdict-loading {
+  .verdict-loading,
+  .strip-meter[data-reading] {
     animation: bar-pulse 1.4s ease-in-out 2 alternate;
+  }
+
+  .strip-meter > span {
+    transition: transform 240ms ease-out;
   }
 }
 
@@ -911,6 +1199,7 @@ summary {
     grid-template-areas:
       'intro'
       'label'
+      'scan'
       'checks';
     row-gap: 40px;
   }
@@ -990,5 +1279,113 @@ summary {
 
   .fact-panel {
     padding-left: 22px;
+  }
+
+  .strip {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .strip-table .strip-head-risk {
+    width: 42px;
+  }
+
+  .strip-table .strip-head-mark {
+    width: 26px;
+  }
+
+  .strip-head-mark span {
+    font-size: 0.75rem;
+  }
+
+  .strip-toggle {
+    gap: 8px;
+  }
+
+  .strip-name {
+    font-size: 1rem;
+  }
+
+  .strip-verdict,
+  .strip-bar-verdict {
+    min-width: 36px;
+    width: auto;
+    height: 30px;
+    padding: 0 4px;
+    font-size: 1rem;
+  }
+
+  .strip-bar-verdict {
+    width: 36px;
+  }
+
+  .strip-mark .mark {
+    width: 22px;
+    height: 22px;
+    font-size: 0.875rem;
+  }
+
+  .strip-mark .mark svg {
+    width: 10px;
+    height: 10px;
+  }
+
+  .strip .label .label-title {
+    font-size: 2.25rem;
+    line-height: 2.25rem;
+  }
+}
+
+/* The narrowest phones: the columns get just wide enough for their marks, the name keeps the rest. */
+@media (max-width: 380px) {
+  .strip-table .strip-head-risk {
+    width: 38px;
+  }
+
+  .strip-table .strip-head-mark {
+    width: 22px;
+  }
+
+  .strip-mark .mark {
+    width: 18px;
+    height: 18px;
+    font-size: 0.75rem;
+  }
+
+  .strip-mark .mark svg {
+    width: 8px;
+    height: 8px;
+  }
+
+  .strip-bar-mark {
+    width: 14px;
+    height: 14px;
+  }
+
+  .strip-verdict,
+  .strip-bar-verdict {
+    min-width: 32px;
+  }
+
+  .strip-bar-verdict {
+    width: 32px;
+  }
+
+  /* The caption says rows open; the chevron gives its width to the name. */
+  .strip-toggle .fact-chevron {
+    display: none;
+  }
+
+  .strip-waiting .strip-token,
+  .strip-failed .strip-token {
+    padding-left: 0;
+  }
+
+  .strip-name {
+    font-size: 0.9375rem;
+  }
+
+  .strip-mint {
+    font-size: 0.6875rem;
   }
 }

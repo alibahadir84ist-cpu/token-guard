@@ -19,6 +19,11 @@ export interface FactsLabelProps {
   example?: boolean;
   /** The page focuses a new live label, so a screen reader starts reading it. */
   ref?: Ref<HTMLElement>;
+  /**
+   * Opened inside a wallet's strip, under its heading: the label's headings go one level down, and its rows
+   * do not fade in (the strip re-sorts as results come, which would play the fade again).
+   */
+  nested?: boolean;
 }
 
 /**
@@ -27,13 +32,15 @@ export interface FactsLabelProps {
  * Every figure and sentence comes from the report the API built; the attribution and the disclaimer
  * end the label.
  */
-export function FactsLabel({ check, language, example = false, ref }: FactsLabelProps) {
+export function FactsLabel({ check, language, example = false, ref, nested = false }: FactsLabelProps) {
   const report = check.reports[language];
   const { summary, details } = report;
   const text = UI_TEXT[language];
   const titleId = useId();
   const rows = labelRows(details);
   const time = formatUtc(check.fetchedAt, language);
+  const Title = nested ? 'h3' : 'h2';
+  const Subhead = nested ? 'h4' : 'h3';
 
   return (
     <>
@@ -41,15 +48,15 @@ export function FactsLabel({ check, language, example = false, ref }: FactsLabel
         ref={ref}
         className="label"
         data-example={example ? '' : undefined}
-        data-live={example ? undefined : ''}
+        data-live={example || nested ? undefined : ''}
         aria-labelledby={titleId}
         lang={language}
         tabIndex={-1}
       >
         {example && <p className="label-strip">{text.exampleStrip(time)}</p>}
-        <h2 id={titleId} className="label-title">
+        <Title id={titleId} className="label-title">
           {text.labelTitle}
-        </h2>
+        </Title>
         <p className="label-token">{report.token}</p>
         <AddressLine address={check.address} language={language} />
 
@@ -67,7 +74,7 @@ export function FactsLabel({ check, language, example = false, ref }: FactsLabel
         {rows.other.length > 0 && (
           <>
             <hr className="rule rule-mid" />
-            <h3 className="label-subhead">{text.otherSignals}</h3>
+            <Subhead className="label-subhead">{text.otherSignals}</Subhead>
             <FactList items={rows.other} firstRow={rows.main.length} language={language} />
           </>
         )}

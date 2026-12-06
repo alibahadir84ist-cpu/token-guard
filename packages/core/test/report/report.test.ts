@@ -115,7 +115,7 @@ const NBSP = '\u00A0';
 /** The volume row of `healthy()`. */
 const HEALTHY_VOLUME_ROW = {
   en: `$1M${NBSP}volume / $2.5M${NBSP}liquidity`,
-  tr: `hacim${NBSP}$1${NBSP}Mn / likidite${NBSP}$2,5${NBSP}Mn`,
+  tr: `hacim${NBSP}1${NBSP}mn${NBSP}$ / likidite${NBSP}2,5${NBSP}mn${NBSP}$`,
 };
 
 /** One sentence: one terminator, at the very end, and no new sentence started inside. */
@@ -625,9 +625,9 @@ describe('details: unknowns, sources and formats', () => {
     const assessment = assess(riskySections());
     const tr = buildReport(assessment, 'tr');
     const en = buildReport(assessment, 'en');
-    expect(itemOf(tr, 'exitLiquidity')?.text).toBe('Çıkış likiditesi: $45.965.');
+    expect(itemOf(tr, 'exitLiquidity')?.text).toBe('Çıkış likiditesi: 45.965\u00A0$.');
     expect(itemOf(en, 'exitLiquidity')?.text).toBe('Exit liquidity: $45,965.');
-    expect(itemOf(tr, 'exitLiquidity')?.trace).toContain('eşik: $50.000 altı');
+    expect(itemOf(tr, 'exitLiquidity')?.trace).toContain('eşik: 50.000\u00A0$ altı');
     expect(itemOf(en, 'exitLiquidity')?.trace).toContain('threshold: below $50,000');
     expect(itemOf(tr, 'holderConcentration')?.text).toBe('En büyük 10 cüzdanın payı: %90.');
     expect(itemOf(en, 'holderConcentration')?.trace).toContain('threshold: 80% or more');
@@ -641,7 +641,7 @@ describe('details: unknowns, sources and formats', () => {
 
   it('shows the amounts instead of a meaningless ratio next to a pulled liquidity', () => {
     expect(itemOf(buildReport(drained(), 'tr'), 'volumeToLiquidity')?.text).toBe(
-      '24 saatlik hacim: $66.589, çıkış likiditesi: 1 dolardan az.',
+      '24 saatlik hacim: 66.589\u00A0$, çıkış likiditesi: 1 dolardan az.',
     );
   });
 });
@@ -780,7 +780,7 @@ describe('label rows (ReportItem.fact) and the confidence note', () => {
     });
     expect(rowOf(report, 'holderConcentration')?.value).toBe('%100');
     expect(rowOf(report, 'mintAuthority')?.value).toBe('bilinmiyor');
-    expect(rowOf(report, 'volumeToLiquidity')?.value).toBe(`hacim${NBSP}$1,7${NBSP}Mn / likidite${NBSP}<${NBSP}$1`);
+    expect(rowOf(report, 'volumeToLiquidity')?.value).toBe(`hacim${NBSP}1,7${NBSP}mn${NBSP}$ / likidite${NBSP}<${NBSP}1${NBSP}$`);
     expect(factsOf(report).get('holderConcentration')?.threshold).toBe('%80 ve üzeri');
   });
 
@@ -901,7 +901,7 @@ describe('label rows (ReportItem.fact) and the confidence note', () => {
       mark: 'severe',
     });
     expect(exitOf(drained())?.value).toBe(pick(language, '1 dolardan az', 'less than $1'));
-    expect(exitOf(healthy())).toMatchObject({ value: pick(language, '$2.500.000', '$2,500,000'), mark: 'clear' });
+    expect(exitOf(healthy())).toMatchObject({ value: pick(language, '2.500.000\u00A0$', '$2,500,000'), mark: 'clear' });
   });
 
   it.each(REPORT_LANGUAGES)('explains confidence, and the range only when the score line shows one (%s)', (language) => {

@@ -56,12 +56,16 @@ export interface NoticeLabelProps {
   /** The address the check was for, shown short as on a label. */
   address: string;
   onRetry: () => void;
+  /** A token check's notice (Token Facts) or a wallet scan's (Wallet Facts): the title and the wording. */
+  kind?: 'check' | 'scan';
+  /** A next step the notice offers, such as scanning a wallet address that was checked as a token. */
+  action?: { label: string; onClick: () => void } | null;
 }
 
-/** Failures that a second try can fix: the button repeats the same check. */
-const RETRYABLE: ReadonlySet<CheckFailure> = new Set(['internal_error', 'unreachable']);
+/** Failures that a second try can fix: the button repeats the same check or scan. */
+const RETRYABLE: ReadonlySet<CheckFailure> = new Set(['internal_error', 'unreachable', 'wallet_unreadable']);
 
-/** Why a check gave no label, in the label's frame and in ink only: colour on this page means risk. */
+/** Why a check or a scan gave no answer, in the label's frame and in ink only: colour on this page means risk. */
 export function NoticeLabel({
   language,
   failure,
@@ -70,12 +74,17 @@ export function NoticeLabel({
   noticeId,
   address,
   onRetry,
+  kind = 'check',
+  action = null,
 }: NoticeLabelProps) {
   const text = UI_TEXT[language];
+  const scan = kind === 'scan';
+  const title = scan ? text.stripTitle : text.labelTitle;
+  const again = scan ? text.scanAgain : text.checkAgain;
   return (
-    <section className="label label-notice" aria-label={text.labelTitle} lang={language}>
+    <section className="label label-notice" aria-label={title} lang={language}>
       <p className="label-title" aria-hidden="true">
-        {text.labelTitle}
+        {title}
       </p>
       <p className="label-address">
         <span className="address" title={address}>
@@ -91,18 +100,25 @@ export function NoticeLabel({
           retryAt={retryAt}
           noticeId={noticeId}
           onRetry={onRetry}
+          message={scan ? text.scanRateLimited : text.rateLimited}
+          againLabel={again}
         />
       ) : (
         <>
           <p id={noticeId} className="notice" role="alert">
-            {text.failure(failure, retryAfterSeconds)}
+            {scan ? text.scanFailure(failure, retryAfterSeconds) : text.failure(failure, retryAfterSeconds)}
           </p>
           {(RETRYABLE.has(failure) || failure === 'rate_limited') && (
             <button type="button" className="button" onClick={onRetry}>
-              {failure === 'rate_limited' ? text.checkAgain : text.tryAgain}
+              {failure === 'rate_limited' ? again : text.tryAgain}
             </button>
           )}
         </>
+      )}
+      {action !== null && (
+        <button type="button" className="button notice-action" onClick={action.onClick}>
+          {action.label}
+        </button>
       )}
     </section>
   );
@@ -114,13 +130,16 @@ interface RateLimitedProps {
   retryAt: number;
   noticeId: string;
   onRetry: () => void;
+  /** What was limited: token checks or wallet scans. */
+  message: string;
+  againLabel: string;
 }
 
 /**
  * A 429 with a wait: a countdown, then a button. The countdown is hidden from screen readers, which
  * hear the wait once in a sentence that does not change.
  */
-function RateLimited({ language, retryAfterSeconds, retryAt, noticeId, onRetry }: RateLimitedProps) {
+function RateLimited({ language, retryAfterSeconds, retryAt, noticeId, onRetry, message, againLabel }: RateLimitedProps) {
   const text = UI_TEXT[language];
   const [left, setLeft] = useState(retryAfterSeconds);
 
@@ -136,7 +155,7 @@ function RateLimited({ language, retryAfterSeconds, retryAt, noticeId, onRetry }
   return (
     <>
       <p id={noticeId} className="notice" role="alert">
-        {text.rateLimited}
+        {message}
         <span className="sr-only"> {text.retryIn(retryAfterSeconds)}</span>
       </p>
       {left > 0 ? (
@@ -145,7 +164,7 @@ function RateLimited({ language, retryAfterSeconds, retryAt, noticeId, onRetry }
         </p>
       ) : (
         <button type="button" className="button" onClick={onRetry}>
-          {text.checkAgain}
+          {againLabel}
         </button>
       )}
     </>

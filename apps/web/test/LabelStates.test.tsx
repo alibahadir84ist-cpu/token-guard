@@ -98,6 +98,70 @@ describe('NoticeLabel', () => {
     expect(out).toContain('<button type="button" class="button">Check again</button>');
   });
 
+  it('offers to scan a wallet address that was checked as a token, after the not-a-token message', () => {
+    const out = strip(
+      renderToString(
+        <NoticeLabel
+          language="en"
+          failure="not_a_token"
+          retryAfterSeconds={null}
+          retryAt={null}
+          noticeId="notice"
+          address={ADDRESS}
+          onRetry={() => {}}
+          action={{ label: UI_TEXT.en.scanInstead, onClick: () => {} }}
+        />,
+      ),
+    );
+    const message = `<p id="notice" class="notice" role="alert">${html(UI_TEXT.en.failure('not_a_token', null))}</p>`;
+    expect(out).toContain(
+      `${message}<button type="button" class="button notice-action">This looks like a wallet. Scan it instead?</button>`,
+    );
+  });
+
+  describe('for a wallet scan', () => {
+    const scanNotice = (failure: CheckFailure, retryAfterSeconds: number | null = null, language: ReportLanguage = 'en') =>
+      strip(
+        renderToString(
+          <NoticeLabel
+            kind="scan"
+            language={language}
+            failure={failure}
+            retryAfterSeconds={retryAfterSeconds}
+            retryAt={retryAfterSeconds === null ? null : Date.now() + retryAfterSeconds * 1000}
+            noticeId="notice"
+            address={ADDRESS}
+            onRetry={() => {}}
+            action={failure === 'not_a_wallet' ? { label: UI_TEXT[language].checkInstead, onClick: () => {} } : null}
+          />,
+        ),
+      );
+
+    it.each(LANGUAGES)('is headed as the wallet strip (%s)', (language) => {
+      const out = scanNotice('wallet_unreadable', null, language);
+      expect(out).toContain(`aria-label="${UI_TEXT[language].stripTitle}"`);
+      expect(out).toContain(`<p class="label-title" aria-hidden="true">${UI_TEXT[language].stripTitle}</p>`);
+    });
+
+    it('counts down to the next scan after a 429, then offers to scan again', () => {
+      expect(scanNotice('rate_limited', 60)).toContain(
+        '<p id="notice" class="notice" role="alert">One wallet scan a minute.<span class="sr-only"> Try again in 60 seconds.</span></p>',
+      );
+      expect(scanNotice('rate_limited', null)).toContain('<button type="button" class="button">Scan again</button>');
+    });
+
+    it('offers to try again when Solana could not give the wallet, and to check a token instead', () => {
+      expect(scanNotice('wallet_unreadable')).toContain('<button type="button" class="button">Try again</button>');
+      const token = scanNotice('not_a_wallet');
+      expect(token).toContain(html(UI_TEXT.en.failure('not_a_wallet', null)));
+      expect(token).toContain('<button type="button" class="button notice-action">This is a token. Check it instead?</button>');
+    });
+
+    it('words an invalid address for a wallet', () => {
+      expect(scanNotice('invalid_address')).toContain('This does not look like a Solana address.');
+    });
+  });
+
   it('words the countdown in Turkish', () => {
     const out = notice('rate_limited', 30, 'tr');
     expect(out).toContain('Kısa sürede çok fazla kontrol yapıldı.');

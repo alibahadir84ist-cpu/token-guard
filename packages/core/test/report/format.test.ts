@@ -13,7 +13,7 @@ const step = (
 
 describe('report formatter', () => {
   it("uses each language's number format", () => {
-    expect(tr.usd(22_942_609.4)).toBe('$22.942.609');
+    expect(tr.usd(22_942_609.4)).toBe('22.942.609\u00A0$');
     expect(en.usd(22_942_609.4)).toBe('$22,942,609');
     expect(tr.percent(37.783)).toBe('%37,8');
     expect(en.percent(37.783)).toBe('37.8%');
@@ -38,20 +38,33 @@ describe('report formatter', () => {
     expect(en.usd(0.0119)).toBe('less than $1');
     expect(en.usd(0)).toBe('$0');
     expect(en.usdCompact(0.0119)).toBe('<\u00A0$1');
-    expect(tr.usdCompact(0.0119)).toBe('<\u00A0$1');
+    expect(tr.usdCompact(0.0119)).toBe('<\u00A01\u00A0$');
     expect(en.usdCompact(0)).toBe('$0');
+    expect(tr.usdCompact(0)).toBe('0\u00A0$');
   });
 
   it('writes compact dollars in each language, rounded down like every dollar figure', () => {
     expect(en.usdCompact(1_705_516)).toBe('$1.7M');
-    expect(tr.usdCompact(1_705_516)).toBe('$1,7\u00A0Mn');
     expect(en.usdCompact(1_750_000)).toBe('$1.7M');
     expect(en.usdCompact(690_531.57)).toBe('$690K');
-    expect(tr.usdCompact(690_531.57)).toBe('$690\u00A0B');
     expect(en.usdCompact(232_999)).toBe('$232K');
+    expect(en.usdCompact(23_456_789)).toBe('$23M');
+    expect(en.usdCompact(3_499_000_000)).toBe('$3.4B');
+    expect(en.usdCompact(999_999)).toBe('$999K');
     // Under a thousand the amount stays in whole dollars, as `usd` writes it.
     expect(en.usdCompact(999.99)).toBe('$999');
     expect(en.usdCompact(1.5)).toBe('$1');
+  });
+
+  it('spells the scale out in Turkish, with the dollar sign after the amount: "B" would read as a billion', () => {
+    expect(tr.usdCompact(690_531.57)).toBe('690\u00A0bin\u00A0$');
+    expect(tr.usdCompact(1_250_000)).toBe('1,2\u00A0mn\u00A0$');
+    expect(tr.usdCompact(1_705_516)).toBe('1,7\u00A0mn\u00A0$');
+    expect(tr.usdCompact(3_499_000_000)).toBe('3,4\u00A0mr\u00A0$');
+    expect(tr.usdCompact(2_000_000_000_000)).toBe('2\u00A0trilyon\u00A0$');
+    expect(tr.usdCompact(1_500)).toBe('1,5\u00A0bin\u00A0$');
+    expect(tr.usdCompact(999_999)).toBe('999\u00A0bin\u00A0$');
+    expect(tr.usdCompact(999.99)).toBe('999\u00A0$');
   });
 
   it('writes durations in long units', () => {
@@ -65,7 +78,7 @@ describe('report formatter', () => {
 
   it('words every configured threshold unit', () => {
     const cases: Array<[ThresholdStep, string, string]> = [
-      [step('below', 50_000, 'usd'), '$50.000 altı', 'below $50,000'],
+      [step('below', 50_000, 'usd'), '50.000\u00A0$ altı', 'below $50,000'],
       [step('below', 1, 'days'), '1 gün altı', 'below 1 day'],
       [step('atLeast', 80, '%'), '%80 ve üzeri', '80% or more'],
       [step('atLeast', 0.65, 'share'), '%65 ve üzeri', '65% or more'],

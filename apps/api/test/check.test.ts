@@ -122,10 +122,30 @@ describe('GET /api/check/:address', () => {
     const answer = await getJson(`${base}/api/check/${wallet}`);
 
     expect(answer.status).toBe(422);
-    expect(answer.body).toEqual({ error: { code: 'not_a_token', message: expect.any(String) } });
+    // A wallet's address: the page offers to scan it instead.
+    expect(answer.body).toEqual({ error: { code: 'not_a_token', message: expect.any(String), looksLikeWallet: true } });
     expect(coinGecko).not.toHaveBeenCalled();
-    expect(logger.lines).toContain(`check ${wallet}: not a token mint (not_a_mint)`);
+    // A wallet is logged short.
+    expect(logger.lines).toContain('check 3sNB…ypn6: not a token mint (wallet)');
+    expect(logger.lines.join('\n')).not.toContain(wallet);
     for (const output of [answer.text, ...logger.lines]) expect(output).not.toContain('rpc.example.invalid');
+  });
+
+  it('answers 422 not_a_token without the wallet hint for an address with no account at all', async () => {
+    const empty = '3sNBr7kMccME5D55xNgsmYpZnzPgP2g12CixAajXypn6';
+    const noAccount = { jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: null } };
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: vi.fn<FetchLike>() });
+    const solanaRpc = new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: vi.fn<FetchLike>(async () => json(noAccount)) });
+    const logger = collectingLogger();
+    const base = await serve({ checker: tokenChecker(client, solanaRpc), logger });
+
+    const answer = await getJson(`${base}/api/check/${empty}`);
+
+    expect(answer.status).toBe(422);
+    expect(answer.body).toEqual({ error: { code: 'not_a_token', message: expect.any(String) } });
+    // A wallet that never held SOL looks the same: logged short too.
+    expect(logger.lines).toContain('check 3sNB…ypn6: not a token mint (not_found)');
+    expect(logger.lines.join('\n')).not.toContain(empty);
   });
 
   it('answers 429 with Retry-After once a client used up its checks, and lets it in after the window', async () => {

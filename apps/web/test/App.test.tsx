@@ -46,7 +46,7 @@ describe('App', () => {
     expect(english).not.toContain('class="label-note"');
     expect(english).toContain('<dd>Solana RPC (mint account) (mintAuthority)</dd>');
     expect(english).toContain('<span class="fact-value">$690K\u00A0volume / &lt;\u00A0$1\u00A0liquidity</span>');
-    expect(turkish).toContain('<span class="fact-value">hacim\u00A0$690\u00A0B / likidite\u00A0&lt;\u00A0$1</span>');
+    expect(turkish).toContain('<span class="fact-value">hacim\u00A0690\u00A0bin\u00A0$ / likidite\u00A0&lt;\u00A01\u00A0$</span>');
   });
 
   it('offers three tokens to try, with the dated fact under NIGHT', () => {
@@ -135,6 +135,27 @@ describe('App', () => {
     expect(keylessTurkish).toContain(`<p class="banner-limited">${UI_TEXT.tr.limitedModeBanner}</p>`);
     expect(english).not.toContain('banner-limited');
     expect(turkish).not.toContain('banner-limited');
+  });
+
+  it('offers a wallet scan two ways: a pasted address, or a connected wallet', () => {
+    const scan = english.slice(english.indexOf('<section class="scan"'), english.indexOf('<section class="checks"'));
+    expect(scan).toMatch(/<h2 id="[^"]+">Scan a wallet<\/h2>/);
+    expect(scan).toMatch(/<label for="[^"]+">Solana wallet address<\/label>/);
+    expect(scan).toContain('placeholder="Paste a wallet address…"');
+    expect(scan).toContain('<button type="submit">Scan wallet</button>');
+    expect(scan).toContain(
+      '<button type="button" class="button button-secondary" aria-expanded="false">Connect wallet</button>',
+    );
+    // The wallet list (and its code) loads only after "Connect wallet" is pressed.
+    expect(scan).not.toContain('class="wallets');
+    const turkishScan = turkish.slice(turkish.indexOf('<section class="scan"'));
+    expect(turkishScan).toContain('<button type="submit">Cüzdanı tara</button>');
+    expect(turkishScan).toContain('aria-expanded="false">Cüzdan bağla</button>');
+  });
+
+  it('puts the wallet scan after the token check, before what we check', () => {
+    expect(english.indexOf('class="check-form"')).toBeLessThan(english.indexOf('<section class="scan"'));
+    expect(english.indexOf('<section class="scan"')).toBeLessThan(english.indexOf('<section class="checks"'));
   });
 
   it('adds the slow line to the loading frame in limited mode', () => {

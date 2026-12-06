@@ -5,7 +5,7 @@
  */
 import type { ThresholdUnit } from '../risk/config';
 import type { ThresholdStep } from '../risk/types';
-import { REPORT_TEXT, type ReportLanguage } from './glossary';
+import { REPORT_TEXT, type DollarScale, type ReportLanguage } from './glossary';
 
 const LOCALES: Readonly<Record<ReportLanguage, string>> = { tr: 'tr-TR', en: 'en-US' };
 
@@ -20,9 +20,9 @@ const WHOLE_DAYS_FROM = 10;
 export interface ReportFormatter {
   integer(value: number): string;
   decimal(value: number): string;
-  /** Whole dollars, rounded down; between 0 and 1 the glossary's "less than $1". */
+  /** Whole dollars, rounded down: "22.942.609 $" / "$22,942,609"; between 0 and 1 the glossary's "less than $1". */
   usd(value: number): string;
-  /** Dollars in short form, rounded down: 1,705,516 → "$1,7 Mn" / "$1.7M"; between 0 and 1 "< $1". */
+  /** Dollars in short form, rounded down: 1,705,516 → "1,7 mn $" / "$1.7M"; between 0 and 1 "< 1 $" / "< $1". */
   usdCompact(value: number): string;
   /** A value already in percent: 37.783 → "%37,8" / "37.8%". */
   percent(value: number): string;
@@ -45,6 +45,14 @@ export interface ReportFormatter {
   threshold(step: ThresholdStep): string;
 }
 
+/** Where each compact dollar scale starts. */
+const DOLLAR_SCALES: ReadonlyArray<{ from: number; scale: DollarScale }> = [
+  { from: 1e3, scale: 'thousand' },
+  { from: 1e6, scale: 'million' },
+  { from: 1e9, scale: 'billion' },
+  { from: 1e12, scale: 'trillion' },
+];
+
 /** Absorbs float noise such as 1.4 → 1.3999999999999999 before rounding down. */
 const FLOAT_NOISE = 1e-9;
 
@@ -61,11 +69,11 @@ export function reportFormatter(language: ReportLanguage): ReportFormatter {
 
   const integer = numberFormat({ maximumFractionDigits: 0 });
   const decimal = numberFormat({ maximumFractionDigits: 1 });
-  const dollars = numberFormat({ style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
-  const compactDollars = numberFormat({
-    style: 'currency',
-    currency: 'USD',
-    notation: 'compact',
+  // The rounding Intl's compact notation uses ("1.7", "23", "232"), always down.
+  const compactAmount = numberFormat({
+    maximumFractionDigits: 0,
+    maximumSignificantDigits: 2,
+    roundingPriority: 'morePrecision',
     roundingMode: 'floor',
   });
   const percent = numberFormat({ style: 'percent', maximumFractionDigits: 1 });
@@ -79,11 +87,17 @@ export function reportFormatter(language: ReportLanguage): ReportFormatter {
       floorTo(value, decimals),
     );
 
+  // The sign's place is the glossary's: Intl's tr-TR currency format puts "$" first ("$22.942.609").
   const usd = (value: number) =>
-    value > 0 && value < 1 ? words.lessThanOneDollar : dollars.format(floorTo(value, 0));
-  // Whole dollars first, so an amount under $1,000 stays whole as in `usd`.
-  const usdCompact = (value: number) =>
-    value > 0 && value < 1 ? words.lessThanOneDollarCompact : compactDollars.format(floorTo(value, 0));
+    value > 0 && value < 1 ? words.lessThanOneDollar : words.dollars(integer.format(floorTo(value, 0)));
+  const usdCompact = (value: number) => {
+    if (value > 0 && value < 1) return words.lessThanOneDollarCompact;
+    // Whole dollars first, so an amount under $1,000 stays whole as in `usd`.
+    const whole = floorTo(value, 0);
+    const step = DOLLAR_SCALES.findLast(({ from }) => whole >= from);
+    if (step === undefined) return words.dollarsCompact(integer.format(whole), null);
+    return words.dollarsCompact(compactAmount.format(whole / step.from), step.scale);
+  };
 
   const unitValue = (value: number, unitName: ThresholdUnit): string => {
     switch (unitName) {
