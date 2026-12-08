@@ -30,6 +30,7 @@ import {
   SOURCE_NAME_TEXT,
   SOURCE_TRACE_LABEL,
   UNKNOWN_REASON_TEXT,
+  type ExtensionRiskWording,
   type ReportLanguage,
   type ReportWording,
 } from './glossary';
@@ -42,6 +43,15 @@ const SELL_PRESSURE_RULES: readonly RuleId[] = ['sellPressurePools', 'sellPressu
 
 /** Keys of the gtScoreDetails measurement that are not sub-scores. */
 const GT_DETAIL_META_KEYS = new Set(['lowSubScores', 'lowSubscoreBelow']);
+
+/** The Token-2022 extensions the tokenExtensions rule scores, by their jsonParsed names. */
+const SCORED_EXTENSIONS = new Set([
+  'permanentDelegate',
+  'transferFeeConfig',
+  'transferHook',
+  'nonTransferable',
+  'defaultAccountState',
+]);
 
 /**
  * How a finding's row is marked on the label. A risk is severe (✕) when it triggers a score floor or
@@ -448,6 +458,21 @@ function noActiveExit(finding: Finding): boolean {
   return trusted !== null && trusted > 0 && measuredNumber(finding, 'inactivePairPools') === trusted;
 }
 
+/**
+ * No trusted pool was traded in the last 24 hours, and what is left in them is so little that the
+ * liquidity counts as pulled (the floor says so): the amount left, otherwise null.
+ */
+function pulledIdleUsd(finding: Finding): number | null {
+  const idle = measuredNumber(finding, 'idleExitLiquidityUsd');
+  const pulled = finding.floor?.triggered === true && finding.floor.reason === 'LIQUIDITY_PULLED';
+  return idle !== null && pulled && noActiveExit(finding) ? idle : null;
+}
+
+/** No trade in the last 24 hours: a known value for the rules on trades and pool figures. */
+function noTrades(finding: Finding): boolean {
+  return finding.measured.noTrades24h === true;
+}
+
 /** Exit liquidity is a lower bound when the pool scan or the composition lookup was incomplete. */
 function exitIsLowerBound(finding: Finding, usd: number | null): boolean {
   const incomplete =
@@ -479,6 +504,8 @@ function summaryLine(finding: Finding, context: Context): string {
     case 'exitLiquidity': {
       if (noPools(finding)) return wording.noPools;
       if (measured('trustedPairPools') === 0) return wording.noTrustedExit;
+      const pulledIdle = pulledIdleUsd(finding);
+      if (pulledIdle !== null) return wording.pulledIdle(format.usd(pulledIdle));
       if (noActiveExit(finding)) return wording.noActiveExit;
       const usd = measured('exitLiquidityUsd');
       return wording.exitLiquidity(
@@ -493,6 +520,9 @@ function summaryLine(finding: Finding, context: Context): string {
       return wording.mintAuthorityOpen;
     case 'freezeAuthority':
       return wording.freezeAuthorityOpen;
+    case 'tokenExtensions':
+      // Each risky extension in its own plain sentence, strongest first.
+      return extensionRisks(finding, wording.tokenExtensions, context, 'risks').join(' ');
     case 'holderConcentration':
       return wording.holderConcentration(show(measured('top10Percent'), format.percent));
     case 'sellPressurePools':
@@ -596,10 +626,13 @@ function factValue(finding: Finding, context: Context): string {
   const show = (value: number | null, formatValue: (v: number) => string) =>
     value === null ? words.unknownWord : formatValue(value);
 
+  if (noTrades(finding)) return values.noTrades;
   switch (finding.ruleId) {
     case 'exitLiquidity': {
       if (noPools(finding)) return values.noPools;
       if (measured('trustedPairPools') === 0) return values.noTrustedExit;
+      const pulledIdle = pulledIdleUsd(finding);
+      if (pulledIdle !== null) return values.pulledIdle(format.usd(pulledIdle));
       if (noActiveExit(finding)) return values.noActiveExit;
       const usd = measured('exitLiquidityUsd');
       const amount = show(usd, format.usd);
@@ -612,6 +645,8 @@ function factValue(finding: Finding, context: Context): string {
     case 'freezeAuthority':
       // ok = the authority is closed; risk and info = it is open.
       return values.authority(finding.status !== 'ok');
+    case 'tokenExtensions':
+      return extensionsFound(finding, context);
     case 'holderConcentration':
       return show(measured('top10Percent'), format.percent);
     case 'sellPressurePools':
@@ -653,7 +688,59 @@ function unknownLines(finding: Finding, { words, format, language }: Context): L
       details.push(words.rules.sellPressureTrades.window(format.duration(seconds), format.integer(trades)));
     }
   }
+  if (finding.ruleId === 'tokenExtensions') {
+    const unreadable = measuredNumber(finding, 'unreadableExtensions');
+    if (unreadable) details.push(words.rules.tokenExtensions.unreadable(format.integer(unreadable), unreadable));
+  }
   return { line: words.unknownItem(words.ruleName[finding.ruleId], reason), details };
+}
+
+/**
+ * The checked extensions a finding found, by short name, or "none": the label row's value. A fee is
+ * named whenever it is above 0, a hook only when a program is set.
+ */
+function extensionsFound(finding: Finding, { words, format }: Context): string {
+  const names = words.factValues.extensions;
+  const found: string[] = [];
+  if (measuredText(finding, 'permanentDelegate')) found.push(names.permanentDelegate);
+  if (finding.measured.nonTransferable === true) found.push(names.nonTransferable);
+  if (finding.measured.defaultAccountState === 'frozen') found.push(names.frozenByDefault);
+  const fee = measuredNumber(finding, 'transferFeePercent');
+  if (fee !== null && fee > 0) found.push(names.transferFee(format.fee(fee)));
+  if (measuredText(finding, 'transferHookProgram')) found.push(names.transferHook);
+  return found.length > 0 ? format.list(found) : names.none;
+}
+
+/**
+ * What each extension found means for a holder, strongest first. `risks` keeps a fee only when it
+ * reaches a threshold (the summary lists risks); `all` keeps any fee above 0 (the details show it).
+ */
+function extensionRisks(
+  finding: Finding,
+  wording: ExtensionRiskWording,
+  { format }: Context,
+  which: 'risks' | 'all',
+): string[] {
+  const sentences: string[] = [];
+  if (measuredText(finding, 'permanentDelegate')) {
+    // On an issuer-managed token it is a caution with its own sentence. Otherwise its floor note
+    // already says it in the details, so only the summary repeats it (the user's decision, 2026-12-06).
+    if (measuredText(finding, 'permanentDelegateIssuerCategory')) sentences.push(wording.permanentDelegateIssuer);
+    else if (which === 'risks' || !finding.floor?.triggered) sentences.push(wording.permanentDelegate);
+  }
+  if (finding.measured.nonTransferable === true) sentences.push(wording.nonTransferable);
+  if (finding.measured.defaultAccountState === 'frozen') sentences.push(wording.frozenByDefault);
+  const fee = measuredNumber(finding, 'transferFeePercent');
+  const feeIsRisk = (measuredNumber(finding, 'transferFeeLevel') ?? 0) > 0;
+  if (fee !== null && fee > 0 && (which === 'all' || feeIsRisk)) sentences.push(wording.transferFee(format.fee(fee)));
+  if (measuredText(finding, 'transferHookProgram')) sentences.push(wording.transferHook);
+  return sentences;
+}
+
+/** The mint's extensions that the rule does not score, by their jsonParsed names. */
+function otherExtensions(finding: Finding): string[] {
+  const names = measuredText(finding, 'extensions');
+  return names === null ? [] : names.split(', ').filter((name) => !SCORED_EXTENSIONS.has(name));
 }
 
 function knownLines(finding: Finding, context: Context): Lines {
@@ -666,6 +753,7 @@ function knownLines(finding: Finding, context: Context): Lines {
     value === null ? words.unknownWord : formatValue(value);
   const poolName = stringParam(noteOf(finding, 'MEASURED_IN_POOL'), 'name');
 
+  if (noTrades(finding)) return { line: words.noTradesItem(words.ruleName[finding.ruleId]), details: [] };
   switch (finding.ruleId) {
     case 'exitLiquidity': {
       const usd = measured('exitLiquidityUsd');
@@ -677,6 +765,9 @@ function knownLines(finding: Finding, context: Context): Lines {
       else if (measured('trustedPairPools') === 0) definition = rules.exitLiquidity.noTrustedPair(quotes);
       else if (noActiveExit(finding)) definition = rules.exitLiquidity.noActivePair(quotes);
       const details = [definition];
+      // What is left in pools that stopped trading: it tells pulled liquidity from idle pools.
+      const idle = measured('idleExitLiquidityUsd');
+      if (idle !== null && noActiveExit(finding)) details.push(rules.exitLiquidity.idleLeft(format.usd(idle)));
       const reference = text('referencePoolName');
       if (reference) details.push(rules.exitLiquidity.referencePool(reference));
       const scanned = numberParam(scan, 'poolsScanned');
@@ -712,6 +803,30 @@ function knownLines(finding: Finding, context: Context): Lines {
       }
       // ok = the authority is closed; risk and info = it is open.
       return { line: wording.value(finding.status !== 'ok'), details };
+    }
+    case 'tokenExtensions': {
+      const wording = rules.tokenExtensions;
+      const details: string[] = [];
+      if (text('tokenProgram') === 'spl-token') details.push(wording.classic);
+      details.push(...extensionRisks(finding, wording, context, 'all'));
+      const issuerCategory = text('permanentDelegateIssuerCategory');
+      if (issuerCategory) details.push(wording.delegateIssuer(issuerCategory));
+      else if (text('permanentDelegate') && noteOf(finding, 'ISSUER_STATUS_UNKNOWN')) details.push(rules.issuerUnknown);
+      const older = measured('transferFeeOlderPercent');
+      const newer = measured('transferFeeNewerPercent');
+      const epoch = measured('transferFeeNewerEpoch');
+      if (older !== null && newer !== null && epoch !== null && older !== newer) {
+        details.push(wording.feeSettings(format.fee(older), format.fee(newer), format.integer(epoch)));
+      }
+      if (text('transferFeeAuthority')) {
+        details.push(measured('transferFeePercent') === 0 ? wording.feeCanBeSet : wording.feeCanChange);
+      }
+      if (text('transferHookAuthority') && !text('transferHookProgram')) details.push(wording.hookCanBeSet);
+      const others = otherExtensions(finding);
+      if (others.length > 0) details.push(wording.others(others.join(', ')));
+      const unreadable = measured('unreadableExtensions');
+      if (unreadable) details.push(wording.unreadable(format.integer(unreadable), unreadable));
+      return { line: wording.value(extensionsFound(finding, context)), details };
     }
     case 'holderConcentration': {
       const details: string[] = [];

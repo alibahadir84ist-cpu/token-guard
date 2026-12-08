@@ -27,12 +27,12 @@ export interface LabelStripProps {
   ref?: Ref<HTMLElement>;
 }
 
-/** Columns besides the seven marks: the token and its verdict. */
+/** Columns besides the eight marks: the token and its verdict. */
 const LEAD_COLUMNS = 2;
 
 /**
  * A wallet's tokens on one strip ("Wallet Facts"): one row per token with its name, its verdict and
- * the marks of the label's seven main rows, in the label's order, so the columns compare. Checked
+ * the marks of the label's eight main rows, in the label's order, so the columns compare. Checked
  * tokens are sorted by risk, highest first; a row opens to the token's full label. While the scan
  * runs, the heavy rule fills up as tokens are checked.
  */

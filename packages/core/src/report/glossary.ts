@@ -55,6 +55,7 @@ export const FLOOR_REASON_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<
     LOW_EXIT_LIQUIDITY: 'çıkış likiditesi çok düşük',
     OPEN_MINT_AUTHORITY: 'yeni token basma yetkisi açık',
     OPEN_FREEZE_AUTHORITY: 'dondurma yetkisi açık',
+    PERMANENT_DELEGATE: 'çıkaran kişi onu herhangi bir cüzdandan alabilir ya da yakabilir',
     VERY_NEW_TOKEN: 'çok yeni token',
   },
   en: {
@@ -65,6 +66,7 @@ export const FLOOR_REASON_TEXT: Readonly<Record<ReportLanguage, Readonly<Record<
     LOW_EXIT_LIQUIDITY: 'very low exit liquidity',
     OPEN_MINT_AUTHORITY: 'new tokens can still be created',
     OPEN_FREEZE_AUTHORITY: 'tokens can still be frozen',
+    PERMANENT_DELEGATE: 'the issuer can take or burn it from any wallet',
     VERY_NEW_TOKEN: 'very new token',
   },
 };
@@ -89,6 +91,7 @@ export const UNKNOWN_REASON_TEXT: Readonly<
     missing_field: 'veri boş geldi',
     insufficient_sample: 'yeterli işlem yok',
     not_applicable: "bu token'da ölçülemedi",
+    unreadable: 'okunamadı',
   },
   en: {
     requires_api_key: 'needs an API key',
@@ -100,6 +103,7 @@ export const UNKNOWN_REASON_TEXT: Readonly<
     missing_field: 'the field was empty',
     insufficient_sample: 'too few trades',
     not_applicable: 'could not be measured for this token',
+    unreadable: 'could not be read',
   },
 };
 
@@ -150,12 +154,25 @@ const TR_DOLLAR_SCALE: Readonly<Record<DollarScale, string>> = {
 };
 const EN_DOLLAR_SCALE: Readonly<Record<DollarScale, string>> = { thousand: 'K', million: 'M', billion: 'B', trillion: 'T' };
 
+/** What each risky Token-2022 extension means for a holder, in one plain sentence (summary and details). */
+export interface ExtensionRiskWording {
+  permanentDelegate: string;
+  /** A permanent delegate on a verified issuer-controlled token: a caution, not a floor. */
+  permanentDelegateIssuer: string;
+  transferFee: (fee: string) => string;
+  transferHook: string;
+  nonTransferable: string;
+  frozenByDefault: string;
+}
+
 export interface RuleWording {
   exitLiquidity: {
     value: (amount: string, atLeast: boolean) => string;
     referencePool: (name: string) => string;
     lowerBoundScan: (pools: string) => string;
     lowerBoundPartial: (pools: string) => string;
+    /** The trusted side left in the pools not traded in the last 24 hours (never counted as exit liquidity). */
+    idleLeft: (amount: string) => string;
     /** CoinGecko lists no trading pool for the token at all. */
     noPools: string;
     noTrustedPair: (trustedQuotes: string) => string;
@@ -169,6 +186,26 @@ export interface RuleWording {
   authorityFromRpc: string;
   issuerControlled: (category: string) => string;
   issuerUnknown: string;
+  tokenExtensions: ExtensionRiskWording & {
+    /** The statement: the checked extensions found, or "none". */
+    value: (found: string) => string;
+    /** An SPL Token mint: that program has no extensions. */
+    classic: string;
+    /** Both fee settings; the higher one is counted. */
+    feeSettings: (older: string, newer: string, epoch: string) => string;
+    /** Someone still holds the right to change the fee. */
+    feeCanChange: string;
+    /** The fee is 0% in both settings, and someone still holds the right to set one. */
+    feeCanBeSet: string;
+    /** Why a permanent delegate set no floor: the token is a verified issuer-managed asset. */
+    delegateIssuer: (category: string) => string;
+    /** The hook extension is there, no program is set yet, and someone can set one. */
+    hookCanBeSet: string;
+    /** Extensions on the mint that are not scored, by their jsonParsed names. */
+    others: (names: string) => string;
+    /** Entries the node could not decode. */
+    unreadable: (count: string, n: number) => string;
+  };
   holderConcentration: { value: (share: string) => string; caveat: string; fromTopHolders: string };
   sellPressurePools: { value: (share: string, sells: string, buys: string) => string };
   sellPressureTrades: {
@@ -194,9 +231,12 @@ export interface SummaryRuleWording {
   noPools: string;
   noTrustedExit: string;
   noActiveExit: string;
+  /** No trusted pool was traded in 24 hours and what is left in them counts as pulled liquidity. */
+  pulledIdle: (amount: string) => string;
   poolAge: (age: string) => string;
   mintAuthorityOpen: string;
   freezeAuthorityOpen: string;
+  tokenExtensions: ExtensionRiskWording;
   holderConcentration: (share: string) => string;
   sellPressurePools: (share: string) => string;
   sellPressureTrades: (share: string, window: string) => string;
@@ -265,6 +305,8 @@ export interface ReportWording {
   /** Stands in for a figure the assessment does not carry: never a guess. */
   unknownWord: string;
   unknownItem: (name: string, reason: string) => string;
+  /** A rule on trades or pool figures when the token was not traded in the last 24 hours: a known value. */
+  noTradesItem: (name: string) => string;
   trace: (parts: { sources: string; rule: string; threshold: string | null }) => string;
   thresholdCompare: Readonly<Record<'below' | 'atLeast', (value: string) => string>>;
   floorNote: (reason: string, minScore: string) => string;
@@ -306,7 +348,20 @@ export interface ReportWording {
     noPools: string;
     noTrustedExit: string;
     noActiveExit: string;
+    /** What is left in trusted pools not traded in 24 hours, when it counts as pulled liquidity. */
+    pulledIdle: (amount: string) => string;
+    /** Sell pressure, volume and price change of a token not traded in the last 24 hours. */
+    noTrades: string;
     authority: (open: boolean) => string;
+    /** Short names of the checked extensions a token has, listed on its row; `none` without any. */
+    extensions: {
+      none: string;
+      permanentDelegate: string;
+      transferFee: (fee: string) => string;
+      transferHook: string;
+      nonTransferable: string;
+      frozenByDefault: string;
+    };
     /** Both compact amounts, always: next to an exit liquidity under a dollar a ratio means nothing. */
     volumeAndLiquidity: (volume: string, liquidity: string) => string;
     outOf100: (score: string) => string;
@@ -321,6 +376,29 @@ export interface ReportWording {
 }
 
 const plural = (count: number, one: string, other: string) => (count === 1 ? one : other);
+
+// The permanent delegate's sentences are the user's own (2026-12-06).
+const TR_EXTENSION_RISKS: ExtensionRiskWording = {
+  permanentDelegate: "Çıkaran kişi bu token'ı herhangi bir cüzdandan alabilir ya da yakabilir.",
+  permanentDelegateIssuer:
+    "İhraççı bu token'ı herhangi bir cüzdandan alabilir ya da yakabilir. Düzenlemeye tabi token'larda genelde yasal uyum için tutulur.",
+  transferFee: (fee) => `Bu token'ın her transferinden ${fee} ücret kesilir: satarken eline o kadar az geçer.`,
+  transferHook: "Bu token'ın her transferinde bir program çalışır: satışı engelleyebilir.",
+  nonTransferable: 'Bu token tutulduğu cüzdandan çıkarılamaz, bu yüzden satılamaz.',
+  frozenByDefault:
+    "Bu token'ın her yeni hesabı donuk başlar: aldığını, çıkaran kişi çözene kadar hareket ettiremezsin.",
+};
+
+const EN_EXTENSION_RISKS: ExtensionRiskWording = {
+  permanentDelegate: 'The issuer can take or burn this token from any wallet.',
+  permanentDelegateIssuer:
+    'The issuer can take or burn this token from any wallet. Regulated tokens usually keep this power for legal compliance.',
+  transferFee: (fee) => `Every transfer of this token pays a fee of ${fee}, so a sale brings you that much less.`,
+  transferHook: 'A program runs on every transfer of this token and can block a sale.',
+  nonTransferable: 'This token cannot be moved out of the wallet that holds it, so it cannot be sold.',
+  frozenByDefault:
+    'Every new account for this token starts frozen: what you buy cannot be moved until the issuer unfreezes it.',
+};
 
 const TR: ReportWording = {
   title: (token) => `Token Guard raporu: ${token}`,
@@ -361,6 +439,8 @@ const TR: ReportWording = {
       LOW_EXIT_LIQUIDITY: 'Havuzlarında çok az para var: küçük bir satış bile fiyatı sert düşürebilir.',
       OPEN_MINT_AUTHORITY: 'Hâlâ yeni token basılabilir: alırsan payın her an sulandırılabilir.',
       OPEN_FREEZE_AUTHORITY: "Token'lar hâlâ dondurulabilir: alırsan token'ların kilitlenip satılamaz hâle gelebilir.",
+      PERMANENT_DELEGATE:
+        "Çıkaran kişi bu token'ı herhangi bir cüzdandan alabilir ya da yakabilir: alırsan token'ların her an elinden alınabilir.",
       VERY_NEW_TOKEN: 'Bu token çok yeni: değerlendirmek için henüz yeterli işlem geçmişi yok.',
     },
   },
@@ -369,6 +449,7 @@ const TR: ReportWording = {
     poolAge: 'token yaşı',
     mintAuthority: 'yeni token basma yetkisi',
     freezeAuthority: 'dondurma yetkisi',
+    tokenExtensions: 'token uzantıları',
     holderConcentration: 'en büyük cüzdanlar',
     sellPressureTrades: 'son işlemler',
     sellPressurePools: 'son 24 saatin alım satımları',
@@ -405,6 +486,7 @@ const TR: ReportWording = {
   noRisk: 'Verisi olan kontrollerde risk bulunmadı.',
   unknownWord: 'bilinmiyor',
   unknownItem: (name, reason) => `${name}: bilinmiyor (${reason})`,
+  noTradesItem: (name) => `${name}: son 24 saatte işlem yok.`,
   trace: ({ sources, rule, threshold }) =>
     `Kaynak: ${sources} · Kural: ${rule}${threshold ? `, eşik: ${threshold}` : ''}`,
   thresholdCompare: { below: (value) => `${value} altı`, atLeast: (value) => `${value} ve üzeri` },
@@ -427,6 +509,7 @@ const TR: ReportWording = {
     poolAge: 'Token yaşı',
     mintAuthority: 'Yeni token basma yetkisi (mint authority)',
     freezeAuthority: 'Dondurma yetkisi (freeze authority)',
+    tokenExtensions: 'Token uzantıları (Token-2022)',
     holderConcentration: 'En büyük 10 cüzdanın payı',
     sellPressureTrades: 'Son işlemler',
     sellPressurePools: 'Son 24 saatte satışların payı',
@@ -445,6 +528,7 @@ const TR: ReportWording = {
         `alt sınırdır.`,
       lowerBoundPartial: (pools) =>
         `Verisi gelmeyen havuz sayısı: ${pools}; bu yüzden değer bir alt sınırdır.`,
+      idleLeft: (amount) => `Son 24 saatte işlem görmeyen bu havuzlarda güvenilir tarafta kalan toplam: ${amount}.`,
       noPools:
         "CoinGecko, izlediği DEX'lerde bu token için hiçbir işlem havuzu listelemiyor; token'ı satabileceğin bir yer görünmüyor.",
       noTrustedPair: (trustedQuotes) =>
@@ -475,6 +559,21 @@ const TR: ReportWording = {
       `doğrulamalı); bu tür token'larda bu yetki olağandır, bu yüzden risk sayılmadı.`,
     issuerUnknown:
       "Token'ın bir ihraççı tarafından yönetilip yönetilmediği kontrol edilemedi, bu yüzden risk sayıldı.",
+    tokenExtensions: {
+      ...TR_EXTENSION_RISKS,
+      value: (found) => `Token uzantıları: ${found}`,
+      classic: "Bu klasik bir SPL token'ı: programında token uzantısı yoktur.",
+      feeSettings: (older, newer, epoch) =>
+        `Ücret ayarları: eski ${older}, yeni ${newer} (epoch ${epoch} itibarıyla); yüksek olan sayıldı.`,
+      feeCanChange: 'Ücret yetkisini tutan kişi bu ücreti değiştirebilir.',
+      feeCanBeSet: 'Şu an transfer ücreti yok, ama ücret yetkisini tutan kişi bir ücret koyabilir.',
+      delegateIssuer: (category) =>
+        `Token, bir ihraççının yönettiği bir varlık (CoinGecko kategorisi: ${category}, GeckoTerminal ` +
+        'doğrulamalı); bu yüzden kalıcı yetkili skora taban koymadı.',
+      hookCanBeSet: 'Henüz bir transfer kancası programı atanmamış, ama yetkisini tutan kişi atayabilir.',
+      others: (names) => `Mint hesabındaki puanlanmayan diğer uzantılar: ${names}.`,
+      unreadable: (count) => `Okunamayan uzantı sayısı: ${count}.`,
+    },
     holderConcentration: {
       value: (share) => `En büyük 10 cüzdanın payı: ${share}`,
       caveat: 'Bu cüzdanların bir kısmı borsa veya havuz olabilir.',
@@ -519,9 +618,12 @@ const TR: ReportWording = {
     noTrustedExit: "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin bir havuz bulunamadı",
     noActiveExit:
       "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin havuzlarda son 24 saatte hiç işlem olmamış",
+    pulledIdle: (amount) =>
+      `Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin havuzlarda kalan: ${amount}; son 24 saatte bu havuzlarda hiç işlem olmamış`,
     poolAge: (age) => `Token yaşı: en az ${age}`,
     mintAuthorityOpen: 'Yeni token basma yetkisi açık: bu yetkiyi tutan kişi istediği zaman yeni token basabilir',
     freezeAuthorityOpen: "Dondurma yetkisi açık: bu yetkiyi tutan kişi cüzdanındaki token'ları dondurabilir",
+    tokenExtensions: TR_EXTENSION_RISKS,
     holderConcentration: (share) => `En büyük 10 cüzdanın payı: ${share}`,
     sellPressurePools: (share) => `Son 24 saatteki işlemlerde satışların payı: ${share}`,
     sellPressureTrades: (share, window) => `Son işlemlerde satışların payı: ${share} (son ${window})`,
@@ -539,6 +641,7 @@ const TR: ReportWording = {
     poolAge: 'Token yaşı',
     mintAuthority: 'Basma yetkisi',
     freezeAuthority: 'Dondurma yetkisi',
+    tokenExtensions: 'Token uzantıları',
     holderConcentration: 'En büyük 10 cüzdan',
     sellPressureTrades: 'Satışlar, son işlemler',
     sellPressurePools: 'Satışlar, son 24 saat',
@@ -548,13 +651,23 @@ const TR: ReportWording = {
     communityReports: 'Topluluk bildirimleri',
     gtScoreDetails: 'Düşük GeckoTerminal alt puanları',
   },
-  factTerm: { mintAuthority: 'mint authority', freezeAuthority: 'freeze authority' },
+  factTerm: { mintAuthority: 'mint authority', freezeAuthority: 'freeze authority', tokenExtensions: 'Token-2022' },
   factValues: {
     atLeast: (value) => `en az ${value}`,
     noPools: 'havuz bulunamadı',
     noTrustedExit: 'SOL ya da USDC havuzu yok',
     noActiveExit: '24 saatte işlem yok',
+    pulledIdle: (amount) => `kalan: ${amount}, 24 saatte işlem yok`,
+    noTrades: 'son 24 saatte işlem yok',
     authority: (open) => (open ? 'açık' : 'kapalı'),
+    extensions: {
+      none: 'yok',
+      permanentDelegate: 'kalıcı yetkili',
+      transferFee: (fee) => `${fee} transfer ücreti`,
+      transferHook: 'transfer kancası',
+      nonTransferable: 'transfer edilemez',
+      frozenByDefault: 'hesaplar donuk başlar',
+    },
     // No space breaks inside an amount and its word: a narrow row wraps at the slash.
     volumeAndLiquidity: (volume, liquidity) => `hacim\u00A0${volume} / likidite\u00A0${liquidity}`,
     outOf100: (score) => `${score}/100`,
@@ -605,6 +718,8 @@ const EN: ReportWording = {
       LOW_EXIT_LIQUIDITY: 'There is very little money in its pools: even a small sale can push the price down sharply.',
       OPEN_MINT_AUTHORITY: 'New tokens can still be created: if you buy, your share can be diluted at any time.',
       OPEN_FREEZE_AUTHORITY: 'Tokens can still be frozen: if you buy, your tokens could be locked so that you cannot sell.',
+      PERMANENT_DELEGATE:
+        'The issuer can take or burn this token from any wallet: if you buy, your tokens can be taken from you at any time.',
       VERY_NEW_TOKEN: 'This token is very new: there is not enough trading history yet to judge it.',
     },
   },
@@ -613,6 +728,7 @@ const EN: ReportWording = {
     poolAge: 'token age',
     mintAuthority: 'minting right',
     freezeAuthority: 'freezing right',
+    tokenExtensions: 'token extensions',
     holderConcentration: 'largest wallets',
     sellPressureTrades: 'recent trades',
     sellPressurePools: 'buys and sells of the last 24 hours',
@@ -648,6 +764,7 @@ const EN: ReportWording = {
   noRisk: 'No risk was found in the checks that had data.',
   unknownWord: 'unknown',
   unknownItem: (name, reason) => `${name}: unknown (${reason})`,
+  noTradesItem: (name) => `${name}: no trades in the last 24 hours.`,
   trace: ({ sources, rule, threshold }) =>
     `Source: ${sources} · Rule: ${rule}${threshold ? `, threshold: ${threshold}` : ''}`,
   thresholdCompare: { below: (value) => `below ${value}`, atLeast: (value) => `${value} or more` },
@@ -669,6 +786,7 @@ const EN: ReportWording = {
     poolAge: 'Token age',
     mintAuthority: 'Mint authority',
     freezeAuthority: 'Freeze authority',
+    tokenExtensions: 'Token extensions (Token-2022)',
     holderConcentration: 'Share held by the top 10 wallets',
     sellPressureTrades: 'Recent trades',
     sellPressurePools: 'Sell share in the last 24 hours',
@@ -684,6 +802,7 @@ const EN: ReportWording = {
       referencePool: (name) => `Largest exit pool: ${name}.`,
       lowerBoundScan: (pools) => `Pools scanned: ${pools}; more pools with trades are listed, so this is a lower bound.`,
       lowerBoundPartial: (pools) => `Pools without data: ${pools}, so this is a lower bound.`,
+      idleLeft: (amount) => `Left on the trusted side of these pools, not traded in the last 24 hours: ${amount} in all.`,
       noPools: 'CoinGecko lists no trading pool for this token on the DEXes it tracks, so there is nowhere to sell it.',
       noTrustedPair: (trustedQuotes) =>
         `No pool pairs it with a trusted token (${trustedQuotes}); there is no visible way to sell it ` +
@@ -709,6 +828,21 @@ const EN: ReportWording = {
       `The token is an issuer-managed asset (CoinGecko category: ${category}, verified on ` +
       `GeckoTerminal); this authority is normal for such tokens, so it is not scored as risk.`,
     issuerUnknown: 'Whether an issuer manages the token could not be checked, so it is scored as risk.',
+    tokenExtensions: {
+      ...EN_EXTENSION_RISKS,
+      value: (found) => `Token extensions: ${found}`,
+      classic: 'This is a classic SPL token: its program has no token extensions.',
+      feeSettings: (older, newer, epoch) =>
+        `Fee settings: older ${older}, newer ${newer} (from epoch ${epoch}); the higher one is counted.`,
+      feeCanChange: 'Whoever holds the fee authority can change this fee.',
+      feeCanBeSet: 'There is no transfer fee now, but whoever holds the fee authority can set one.',
+      delegateIssuer: (category) =>
+        `The token is an issuer-managed asset (CoinGecko category: ${category}, verified on ` +
+        'GeckoTerminal), so the permanent delegate sets no floor on the score.',
+      hookCanBeSet: 'No transfer hook program is set yet, but whoever holds its authority can set one.',
+      others: (names) => `Other extensions on the mint, not scored: ${names}.`,
+      unreadable: (count, n) => `${count} ${plural(n, 'extension', 'extensions')} on the mint could not be read.`,
+    },
     holderConcentration: {
       value: (share) => `Share held by the top 10 wallets: ${share}`,
       caveat: 'Some of these wallets may be exchanges or pools.',
@@ -750,9 +884,12 @@ const EN: ReportWording = {
     noTrustedExit: 'No pool was found where you could sell the token for a trusted token such as SOL or USDC',
     noActiveExit:
       'There were no trades in the last 24 hours in the pools where you could sell the token for a trusted token such as SOL or USDC',
+    pulledIdle: (amount) =>
+      `Left in the pools where you could sell the token for a trusted token such as SOL or USDC: ${amount}, and none of them was traded in the last 24 hours`,
     poolAge: (age) => `Token age: at least ${age}`,
     mintAuthorityOpen: 'Minting is still open: whoever holds that right can create new tokens at any time',
     freezeAuthorityOpen: 'Freezing is still possible: whoever holds that right can freeze the tokens in your wallet',
+    tokenExtensions: EN_EXTENSION_RISKS,
     holderConcentration: (share) => `Share held by the top 10 wallets: ${share}`,
     sellPressurePools: (share) => `Share of sells in the last 24 hours: ${share}`,
     sellPressureTrades: (share, window) => `Share of sells in recent trades: ${share} (last ${window})`,
@@ -771,6 +908,7 @@ const EN: ReportWording = {
     // The summary's own plain words (topic), so the label never names one thing two ways.
     mintAuthority: 'Minting right',
     freezeAuthority: 'Freezing right',
+    tokenExtensions: 'Token extensions',
     holderConcentration: 'Top 10 wallets',
     sellPressureTrades: 'Sells, recent trades',
     sellPressurePools: 'Sells, last 24 hours',
@@ -780,13 +918,23 @@ const EN: ReportWording = {
     communityReports: 'Community reports',
     gtScoreDetails: 'Low GeckoTerminal sub-scores',
   },
-  factTerm: { mintAuthority: 'mint authority', freezeAuthority: 'freeze authority' },
+  factTerm: { mintAuthority: 'mint authority', freezeAuthority: 'freeze authority', tokenExtensions: 'Token-2022' },
   factValues: {
     atLeast: (value) => `at least ${value}`,
     noPools: 'no pools found',
     noTrustedExit: 'no SOL or USDC pool',
     noActiveExit: 'no trades in 24 hours',
+    pulledIdle: (amount) => `${amount} left, no trades in 24 hours`,
+    noTrades: 'no trades in the last 24 hours',
     authority: (open) => (open ? 'open' : 'closed'),
+    extensions: {
+      none: 'none',
+      permanentDelegate: 'permanent delegate',
+      transferFee: (fee) => `${fee} transfer fee`,
+      transferHook: 'transfer hook',
+      nonTransferable: 'cannot be transferred',
+      frozenByDefault: 'accounts start frozen',
+    },
     // No space breaks inside an amount and its word: a narrow row wraps at the slash.
     volumeAndLiquidity: (volume, liquidity) => `${volume}\u00A0volume / ${liquidity}\u00A0liquidity`,
     outOf100: (score) => `${score}/100`,

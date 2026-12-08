@@ -5,6 +5,7 @@ import {
   SolanaRpcClient,
   SolanaRpcError,
   TOKEN_2022_PROGRAM_ID,
+  noExtensions,
   parseMintAccount,
 } from '../../src/solana/rpc';
 
@@ -21,6 +22,8 @@ function mintAnswer(
     type?: string;
     mintAuthority?: string | null;
     freezeAuthority?: string | null;
+    /** `info.extensions` as the node sends it; left out when not given, as the node does for none. */
+    extensions?: unknown;
   } = {},
 ) {
   const owner = options.owner ?? SPL_TOKEN_PROGRAM_ID;
@@ -31,6 +34,7 @@ function mintAnswer(
     mintAuthority: options.mintAuthority === undefined ? null : options.mintAuthority,
     freezeAuthority: options.freezeAuthority === undefined ? null : options.freezeAuthority,
   };
+  if (options.extensions !== undefined) info.extensions = options.extensions;
   return {
     jsonrpc: '2.0',
     id: 1,
@@ -87,6 +91,7 @@ describe('SolanaRpcClient.getMintAccount', () => {
       program: 'spl-token',
       mintAuthority: null,
       freezeAuthority: null,
+      extensions: noExtensions(),
       slot: 123,
     });
   });
@@ -183,5 +188,172 @@ describe('parseMintAccount', () => {
   it('refuses an answer without a result', () => {
     expect(kindOf({ jsonrpc: '2.0', id: 1 })).toBe('error');
     expect(kindOf('<html>')).toBe('error');
+  });
+});
+
+/** A Token-2022 mint answer with the given `info.extensions`. */
+const token2022 = (extensions: unknown) => mintAnswer({ owner: TOKEN_2022_PROGRAM_ID, extensions });
+
+/** PYUSD's `info.extensions` as mainnet-beta answered on 2026-12-06, in full (one authority for all of them). */
+const PYUSD_AUTHORITY = '2apBGMsS6ti9RyF5TwQTDswXBWskiJP2LD4cUEDqYJjk';
+const PYUSD_MINT = '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo';
+const PYUSD_EXTENSIONS = [
+  { extension: 'mintCloseAuthority', state: { closeAuthority: PYUSD_AUTHORITY } },
+  { extension: 'permanentDelegate', state: { delegate: PYUSD_AUTHORITY } },
+  {
+    extension: 'transferFeeConfig',
+    state: {
+      newerTransferFee: { epoch: 605, maximumFee: 0, transferFeeBasisPoints: 0 },
+      olderTransferFee: { epoch: 605, maximumFee: 0, transferFeeBasisPoints: 0 },
+      transferFeeConfigAuthority: PYUSD_AUTHORITY,
+      withdrawWithheldAuthority: PYUSD_AUTHORITY,
+      withheldAmount: 0,
+    },
+  },
+  {
+    extension: 'confidentialTransferMint',
+    state: { auditorElgamalPubkey: null, authority: PYUSD_AUTHORITY, autoApproveNewAccounts: false },
+  },
+  {
+    extension: 'confidentialTransferFeeConfig',
+    state: {
+      authority: PYUSD_AUTHORITY,
+      harvestToMintEnabled: true,
+      withdrawWithheldAuthorityElgamalPubkey: 'HDfmQztzBN2Cc3rkDZuL88SfWw5sSajVMyiz5QaQHFc=',
+      withheldAmount: `${'A'.repeat(86)}==`,
+    },
+  },
+  { extension: 'transferHook', state: { authority: PYUSD_AUTHORITY, programId: null } },
+  { extension: 'metadataPointer', state: { authority: PYUSD_AUTHORITY, metadataAddress: PYUSD_MINT } },
+  {
+    extension: 'tokenMetadata',
+    state: {
+      additionalMetadata: [],
+      mint: PYUSD_MINT,
+      name: 'PayPal USD',
+      symbol: 'PYUSD',
+      updateAuthority: PYUSD_AUTHORITY,
+      uri: 'https://token-metadata.paxos.com/pyusd_metadata/prod/solana/pyusd_metadata.json',
+    },
+  },
+];
+
+describe('parseMintAccount: Token-2022 extensions (jsonParsed info.extensions)', () => {
+  const extensionsOf = (answer: unknown) => parseMintAccount(answer).extensions;
+
+  it('reads no extensions on an SPL Token mint, and on a Token-2022 mint whose answer has no extensions key', () => {
+    expect(extensionsOf(mintAnswer())).toEqual(noExtensions());
+    expect(extensionsOf(mintAnswer({ owner: TOKEN_2022_PROGRAM_ID }))).toEqual(noExtensions());
+    expect(extensionsOf(token2022([]))).toEqual(noExtensions());
+  });
+
+  it("reads PYUSD's live answer: a permanent delegate, a 0% fee and a hook extension with no program", () => {
+    expect(extensionsOf(token2022(PYUSD_EXTENSIONS))).toEqual({
+      names: [
+        'mintCloseAuthority',
+        'permanentDelegate',
+        'transferFeeConfig',
+        'confidentialTransferMint',
+        'confidentialTransferFeeConfig',
+        'transferHook',
+        'metadataPointer',
+        'tokenMetadata',
+      ],
+      unreadable: 0,
+      permanentDelegate: PYUSD_AUTHORITY,
+      transferFee: {
+        older: { epoch: 605, basisPoints: 0, maximumFee: 0 },
+        newer: { epoch: 605, basisPoints: 0, maximumFee: 0 },
+        authority: PYUSD_AUTHORITY,
+      },
+      transferHook: { program: null, authority: PYUSD_AUTHORITY },
+      nonTransferable: false,
+      defaultAccountState: null,
+    });
+  });
+
+  it('reads a permanent delegate, and a null delegate as none', () => {
+    const set = extensionsOf(token2022([{ extension: 'permanentDelegate', state: { delegate: HOLDER } }]));
+    expect(set.permanentDelegate).toBe(HOLDER);
+    const cleared = extensionsOf(token2022([{ extension: 'permanentDelegate', state: { delegate: null } }]));
+    expect(cleared).toMatchObject({ permanentDelegate: null, names: ['permanentDelegate'], unreadable: 0 });
+  });
+
+  it('reads both transfer fee settings with their epochs', () => {
+    const fees = extensionsOf(
+      token2022([
+        {
+          extension: 'transferFeeConfig',
+          state: {
+            olderTransferFee: { epoch: 700, maximumFee: 1_000_000, transferFeeBasisPoints: 100 },
+            newerTransferFee: { epoch: 702, maximumFee: 1_000_000, transferFeeBasisPoints: 3_000 },
+            transferFeeConfigAuthority: null,
+            withdrawWithheldAuthority: HOLDER,
+            withheldAmount: 12,
+          },
+        },
+      ]),
+    );
+    expect(fees.transferFee).toEqual({
+      older: { epoch: 700, basisPoints: 100, maximumFee: 1_000_000 },
+      newer: { epoch: 702, basisPoints: 3_000, maximumFee: 1_000_000 },
+      authority: null,
+    });
+  });
+
+  it('reads a transfer hook program', () => {
+    const hook = extensionsOf(token2022([{ extension: 'transferHook', state: { authority: null, programId: HOLDER } }]));
+    expect(hook.transferHook).toEqual({ program: HOLDER, authority: null });
+  });
+
+  it('reads nonTransferable, which the node sends without a state', () => {
+    expect(extensionsOf(token2022([{ extension: 'nonTransferable' }]))).toMatchObject({
+      nonTransferable: true,
+      names: ['nonTransferable'],
+      unreadable: 0,
+    });
+  });
+
+  it('reads the default account state: frozen, and initialized', () => {
+    const frozen = extensionsOf(token2022([{ extension: 'defaultAccountState', state: { accountState: 'frozen' } }]));
+    expect(frozen.defaultAccountState).toBe('frozen');
+    const open = extensionsOf(token2022([{ extension: 'defaultAccountState', state: { accountState: 'initialized' } }]));
+    expect(open.defaultAccountState).toBe('initialized');
+  });
+
+  it('counts an extension the node could not decode, and still reads the others', () => {
+    const read = extensionsOf(
+      token2022([{ extension: 'unparseableExtension' }, { extension: 'permanentDelegate', state: { delegate: HOLDER } }]),
+    );
+    expect(read).toMatchObject({ unreadable: 1, names: ['permanentDelegate'], permanentDelegate: HOLDER });
+  });
+
+  it('counts a malformed entry of a checked extension as unreadable, never as absent', () => {
+    const malformed = [
+      { extension: 'permanentDelegate', state: { delegate: 'not an address' } },
+      { extension: 'permanentDelegate' },
+      {
+        extension: 'transferFeeConfig',
+        state: {
+          olderTransferFee: { epoch: 1, maximumFee: 0, transferFeeBasisPoints: 20_000 },
+          newerTransferFee: { epoch: 1, maximumFee: 0, transferFeeBasisPoints: 0 },
+          transferFeeConfigAuthority: null,
+        },
+      },
+      { extension: 'transferHook', state: { authority: null } },
+      { extension: 'defaultAccountState', state: { accountState: 'paused' } },
+      { state: {} },
+      'transferHook',
+    ];
+    expect(extensionsOf(token2022(malformed))).toEqual({ ...noExtensions(), unreadable: malformed.length });
+    expect(extensionsOf(token2022({ extension: 'nonTransferable' }))).toEqual({ ...noExtensions(), unreadable: 1 });
+  });
+
+  it('keeps the mint read and its authorities when the extensions cannot be read', () => {
+    const account = parseMintAccount(
+      mintAnswer({ owner: TOKEN_2022_PROGRAM_ID, mintAuthority: HOLDER, extensions: [{ extension: 'unparseableExtension' }] }),
+    );
+    expect(account).toMatchObject({ program: 'spl-token-2022', mintAuthority: HOLDER, freezeAuthority: null });
+    expect(account.extensions.unreadable).toBe(1);
   });
 });

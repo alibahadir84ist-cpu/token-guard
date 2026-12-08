@@ -83,7 +83,7 @@ async function fetchAssessments(addresses: string[], maxPoolPages: number | unde
   }
   const solanaRpc = createSolanaRpcFromEnv();
   if (!solanaRpc) {
-    console.warn('Note: SOLANA_RPC_URL is not set; an authority that CoinGecko leaves empty stays unknown.');
+    console.warn('Note: SOLANA_RPC_URL is not set; the token extensions stay unknown, and so does an authority that CoinGecko leaves empty.');
   }
   const results: RiskAssessment[] = [];
   for (const address of addresses) {

@@ -14,6 +14,7 @@ import {
   type ScanRow,
   type ScanState,
 } from '../src/scan';
+import { withClassicMint, withPermanentDelegate } from './token-extensions';
 
 const WALLET = '3sNBr7kMccME5D55xNgsmYpZnzPgP2g12CixAajXypn6';
 const [assessment] = proRun as unknown as RiskAssessment[];
@@ -173,7 +174,7 @@ describe('the order of the strip', () => {
 });
 
 describe('the marks of a row', () => {
-  it("gives the label's seven main rows in the label's order, with the label's own marks", () => {
+  it("gives the label's eight main rows in the label's order, with the label's own marks", () => {
     const marks = rowMarks(night);
     expect(marks.map(({ rule }) => rule)).toEqual(MAIN_ROWS);
     expect(marks.find(({ rule }) => rule === 'exitLiquidity')?.mark).toBe('severe');
@@ -200,5 +201,16 @@ describe('the marks of a row', () => {
       },
     };
     expect(rowMarks(without).find(({ rule }) => rule === 'mintAuthority')?.mark).toBe('unknown');
+  });
+
+  it('ends with the token extensions mark: ✕ for a permanent delegate, a dash for a classic mint, ? before the rule existed', () => {
+    const lastMark = (check: TokenCheck) => {
+      const marks = rowMarks(check);
+      expect(marks.at(-1)?.rule).toBe('tokenExtensions');
+      return marks.at(-1)?.mark;
+    };
+    expect(lastMark(toTokenCheck(withPermanentDelegate(assessment)))).toBe('severe');
+    expect(lastMark(toTokenCheck(withClassicMint(assessment)))).toBe('clear');
+    expect(lastMark(night)).toBe('unknown');
   });
 });

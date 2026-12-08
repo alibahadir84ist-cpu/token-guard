@@ -78,12 +78,13 @@ export interface TopPoolsData {
 
 /**
  * Composition (each side's balance and USD value) of the active pools paired with a trusted quote
- * token, from pools/multi with include_composition=true. Only the composition fields are meant to be
+ * token or, when none of them is active, of the inactive ones (to tell pulled liquidity from an idle
+ * pool), from pools/multi with include_composition=true. Only the composition fields are meant to be
  * read: pools/multi reports transactions and price change for the base token, not the queried token.
  */
 export interface PoolCompositionData {
   pools: JsonApiResource<PoolAttributes>[];
-  /** Scanned active pools whose counterpart is a trusted quote token. */
+  /** Scanned pools whose counterpart is a trusted quote token: the active ones, or the inactive ones when none is active. */
   eligible: number;
   /** Addresses sent to pools/multi (the eligible ones, capped at MAX_COMPOSITION_POOLS). */
   requested: string[];
@@ -108,7 +109,7 @@ export interface RawTokenSnapshot {
     tokenTrades: SectionResult<TradesResponse>;
     /** CoinGecko coin categories; only fetched when an authority is open and the coin is listed. */
     coinData: SectionResult<CoinDataResponse>;
-    /** The token's mint account from Solana RPC; only read when CoinGecko leaves an authority empty. */
+    /** The token's mint account from Solana RPC: its extensions, and the authorities CoinGecko leaves empty. */
     mintAccount: SectionResult<MintAccount>;
   };
 }
@@ -120,8 +121,8 @@ export interface SnapshotOptions {
   /** Counterpart mints whose pools get a composition lookup. Default: the risk config's trusted quotes. */
   trustedQuoteMints?: readonly string[];
   /**
-   * Reads the mint account when CoinGecko leaves the mint or freeze authority empty. Without it
-   * such an authority stays unknown.
+   * Reads the mint account: its Token-2022 extensions, and a mint or freeze authority CoinGecko leaves
+   * empty. Without it the extensions and such an authority stay unknown.
    */
   solanaRpc?: SolanaRpcClient | null;
   /**
@@ -221,8 +222,8 @@ export async function fetchRawTokenSnapshot(
 }
 
 /**
- * The mint account first (only read when CoinGecko leaves an authority empty), then the coin
- * categories, which are only needed once an authority is known to be open.
+ * The mint account first, then the coin categories, which are only needed once an authority is
+ * known to be open.
  */
 async function fetchAuthorityData(
   client: CoinGeckoClient,
@@ -231,7 +232,7 @@ async function fetchAuthorityData(
   tokenInfo: SectionResult<TokenInfoResponse>,
   address: string,
 ): Promise<Pick<RawTokenSnapshot['sections'], 'mintAccount' | 'coinData'>> {
-  const mintAccount = await fetchMintAccount(rpc, alreadyRead, tokenInfo, address);
+  const mintAccount = await fetchMintAccount(rpc, alreadyRead, address);
   const coinData = await fetchCoinData(client, tokenInfo, mintAccount);
   return { mintAccount, coinData };
 }
@@ -245,33 +246,20 @@ const RPC_ERROR_REASON: Readonly<Record<SolanaRpcErrorKind, UnavailableReason>> 
 };
 
 /**
- * One getAccountInfo call covers both authorities; the account is used only when CoinGecko left one
- * empty, and read only if the caller has not read it already.
+ * One getAccountInfo call covers the token extensions and both authorities (the authorities are used
+ * only where CoinGecko leaves one empty). The account is always read when Solana RPC is set: only it
+ * shows the extensions. It is read once per check: a caller that has read it already passes it in.
  */
 async function fetchMintAccount(
   rpc: SolanaRpcClient | null,
   alreadyRead: MintAccount | null,
-  tokenInfo: SectionResult<TokenInfoResponse>,
   address: string,
 ): Promise<SectionResult<MintAccount>> {
   const path = mintAccountPath(address);
-  const skip = (detail: string): SectionResult<MintAccount> => ({
-    status: 'unavailable',
-    endpointId: MINT_ACCOUNT_SOURCE_ID,
-    path,
-    reason: 'skipped',
-    detail,
-  });
-  const attributes = tokenInfo.status === 'ok' ? tokenInfo.data.data.attributes : null;
-  if (
-    attributes &&
-    coinGeckoAuthority(attributes.mint_authority) !== null &&
-    coinGeckoAuthority(attributes.freeze_authority) !== null
-  ) {
-    return skip('Not needed: CoinGecko gave both authorities');
-  }
   if (alreadyRead) return { status: 'ok', endpointId: MINT_ACCOUNT_SOURCE_ID, path, data: alreadyRead };
-  if (!rpc) return skip('SOLANA_RPC_URL is not set');
+  if (!rpc) {
+    return { status: 'unavailable', endpointId: MINT_ACCOUNT_SOURCE_ID, path, reason: 'skipped', detail: 'SOLANA_RPC_URL is not set' };
+  }
   try {
     return { status: 'ok', endpointId: MINT_ACCOUNT_SOURCE_ID, path, data: await rpc.getMintAccount(address) };
   } catch (error) {
@@ -375,8 +363,10 @@ async function fetchTopPools(
 
 /**
  * Looks up the composition of the active pools paired with a trusted quote token (an inactive or
- * unreadable pool never counts, so it is not looked up), in batches of the documented pools/multi
- * limit. A failed batch keeps the earlier ones and records why it stopped.
+ * unreadable pool never counts toward exit liquidity), in batches of the documented pools/multi
+ * limit. When no such pool is active, the inactive ones are looked up instead: their trusted side
+ * tells pulled liquidity from a pool that only stopped trading. A failed batch keeps the earlier
+ * ones and records why it stopped.
  */
 async function fetchPoolComposition(
   client: CoinGeckoClient,
@@ -388,18 +378,16 @@ async function fetchPoolComposition(
   const spec = ENDPOINTS.poolsMulti;
   if (topPools.status !== 'ok') return skipped(spec, 'Token pools unavailable');
   const trusted = new Set(trustedQuoteMints);
-  const eligible = topPools.data.pools
-    .filter((pool) => {
-      const counterpart = counterpartMint(pool, SOLANA_NETWORK, token);
-      return (
-        counterpart !== null &&
-        trusted.has(counterpart) &&
-        poolActivity(pool, inactiveMaxVolumeUsd) === 'active'
-      );
-    })
-    .map((pool) => pool.attributes.address);
+  const pairs = topPools.data.pools.filter((pool) => {
+    const counterpart = counterpartMint(pool, SOLANA_NETWORK, token);
+    return counterpart !== null && trusted.has(counterpart);
+  });
+  const withActivity = (activity: 'active' | 'inactive') =>
+    pairs.filter((pool) => poolActivity(pool, inactiveMaxVolumeUsd) === activity);
+  const active = withActivity('active');
+  const eligible = (active.length > 0 ? active : withActivity('inactive')).map((pool) => pool.attributes.address);
   if (eligible.length === 0) {
-    return skipped(spec, 'No active pool is paired with a trusted quote token');
+    return skipped(spec, 'No pool is paired with a trusted quote token');
   }
 
   const requested = eligible.slice(0, MAX_COMPOSITION_POOLS);
@@ -458,8 +446,9 @@ async function fetchCoinData(
   if (!coinId) {
     return skipped(ENDPOINTS.coinData, 'Token is not listed on CoinGecko (no coingecko_coin_id)');
   }
-  if (!anyAuthorityOpen(attributes, mintAccount)) {
-    return skipped(ENDPOINTS.coinData, 'Not needed: no open mint or freeze authority');
+  const delegateSet = mintAccount.status === 'ok' && mintAccount.data.extensions.permanentDelegate !== null;
+  if (!anyAuthorityOpen(attributes, mintAccount) && !delegateSet) {
+    return skipped(ENDPOINTS.coinData, 'Not needed: no open mint or freeze authority and no permanent delegate');
   }
   return fetchSection<CoinDataResponse>(
     client,

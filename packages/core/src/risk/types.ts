@@ -15,7 +15,9 @@ export type UnknownReason =
   | UnavailableReason
   | 'missing_field'
   | 'insufficient_sample'
-  | 'not_applicable';
+  | 'not_applicable'
+  /** The data came, but a part the rule needs could not be read (e.g. an extension the node could not decode). */
+  | 'unreadable';
 
 export type NoteCode =
   | 'ISSUER_CONTROLLED'

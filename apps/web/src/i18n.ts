@@ -210,6 +210,8 @@ const EN: UiText = {
     mintAuthority:
       'Whether someone can still create new tokens. If they can, they can flood the supply and shrink your share.',
     freezeAuthority: 'Whether someone can freeze the token in your wallet. A frozen token cannot be sold.',
+    tokenExtensions:
+      'Extra rules a Token-2022 token can carry. Some let the issuer take tokens from any wallet, charge a fee on every transfer or block a sale.',
     sellPressurePools: 'The share of sells among all trades in the last 24 hours, in SOL, USDC and similar pools.',
     sellPressureTrades: 'The share of sells, by dollar volume, in the most recent trades.',
     volumeToLiquidity:
@@ -356,6 +358,8 @@ const TR: UiText = {
     poolAge: "Token'ın en eski havuzundan bu yana ne kadar süredir işlem gördüğü. En yeni token'lar en çok riski taşır.",
     mintAuthority: 'Birinin hâlâ yeni token basıp basamayacağı. Basabiliyorsa arzı şişirip payını küçültebilir.',
     freezeAuthority: "Birinin cüzdanındaki token'ı dondurup donduramayacağı. Dondurulan token satılamaz.",
+    tokenExtensions:
+      "Bir Token-2022 token'ının taşıyabileceği ek kurallar. Bazıları çıkaran kişiye token'ları herhangi bir cüzdandan alma, her transferden ücret kesme ya da satışı engelleme imkânı verir.",
     sellPressurePools: 'Son 24 saatteki işlemler içinde satışların payı; SOL, USDC ve benzeri havuzlarda.',
     sellPressureTrades: 'Son işlemlerde dolar hacmine göre satışların payı.',
     volumeToLiquidity:

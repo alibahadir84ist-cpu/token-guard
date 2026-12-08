@@ -15,10 +15,12 @@ import {
   USDC,
   coinData,
   daysAgo,
+  feeConfig,
   holders,
   mintAccount,
   poolSections,
   snapshot,
+  token2022Account,
   tokenInfo,
   trade,
   trades,
@@ -109,7 +111,11 @@ describe('pitfall: open authority on issuer-controlled tokens (USDC)', () => {
   });
 
   it('reports a missing authority value as unknown, never as safe', () => {
-    const result = assess({ tokenInfo: tokenInfo({ mint_authority: null }) });
+    // No Solana RPC to fill it in.
+    const result = assess({
+      tokenInfo: tokenInfo({ mint_authority: null }),
+      mintAccount: unavailable('solana-rpc-mint-account', 'skipped'),
+    });
     expect(findingOf(result, 'mintAuthority')).toMatchObject({
       status: 'unknown',
       level: null,
@@ -161,7 +167,7 @@ describe('pitfall: CoinGecko leaves an authority empty -> mint account (Solana R
   });
 
   it('stays unknown, never safe, when neither source has the authority', () => {
-    const notSet = assess({ tokenInfo: emptyAuthorities });
+    const notSet = assess({ tokenInfo: emptyAuthorities, mintAccount: unavailable('solana-rpc-mint-account', 'skipped') });
     const failed = assess({
       tokenInfo: emptyAuthorities,
       mintAccount: unavailable('solana-rpc-mint-account', 'rate_limited'),
@@ -401,20 +407,28 @@ describe('pitfall: dead pools with stale or one-sided reserves (no 24h volume) -
     expect(findingOf(deadAndLive(), 'communityReports')).toMatchObject({ status: 'risk', measured: { susReports: 25 } });
   });
 
-  it('says "no trades in 24 hours", not "liquidity pulled", when every trusted pool is inactive', () => {
+  it('says "no trades in 24 hours", not "liquidity pulled", when every trusted pool is inactive but still full', () => {
     const result = assess(poolSections([{ address: 'DEAD', volume: '0', exitUsd: '900000' }]));
     expect(findingOf(result, 'exitLiquidity')).toMatchObject({
       status: 'risk',
       level: 1,
-      measured: expect.objectContaining({ exitLiquidityUsd: 0, trustedPairPools: 1, inactivePairPools: 1 }),
+      // The idle pool's $900k is shown apart; it never becomes the exit liquidity value.
+      measured: expect.objectContaining({
+        exitLiquidityUsd: 0,
+        idleExitLiquidityUsd: 900_000,
+        trustedPairPools: 1,
+        inactivePairPools: 1,
+        poolsCounted: 0,
+      }),
     });
     expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 60, reason: 'NO_ACTIVE_EXIT' });
     // An idle exit is high risk; the critical floor (80) stays for pulled liquidity.
     expect(result.score).toBeGreaterThanOrEqual(60);
     expect(result.band).toBe('high');
-    // Nothing to compare the volume or read the price against: not applicable, never a guess.
-    expect(findingOf(result, 'volumeToLiquidity')).toMatchObject({ status: 'unknown', unknownReason: 'not_applicable' });
-    expect(findingOf(result, 'priceChange24h')).toMatchObject({ status: 'unknown', unknownReason: 'not_applicable' });
+    // No trade is a measurement: the volume and price rules say so, they are not unknown.
+    for (const ruleId of ['volumeToLiquidity', 'priceChange24h'] as const) {
+      expect(findingOf(result, ruleId)).toMatchObject({ status: 'ok', level: 0, measured: { noTrades24h: true } });
+    }
   });
 
   it('keeps "liquidity pulled", and its critical floor, when an active trusted pool exists but is drained', () => {
@@ -466,6 +480,90 @@ describe('pitfall: dead pools with stale or one-sided reserves (no 24h volume) -
       code: 'POOL_SCAN_INCOMPLETE',
       params: { scope: 'active', poolsScanned: 1, pagesFetched: 20, stopReason: 'page_limit' },
     });
+  });
+});
+
+describe('pitfall: liquidity pulled, then trading stopped -> the trusted side left in idle pools decides', () => {
+  // Measured on NIGHT (docs/endpoints.md, Note 9): the liquidity was pulled and a day later its pools
+  // had no trades. Looking at active pools alone, the tool "forgot" the pull (80 -> 60).
+  const reasons = (result: RiskAssessment) => result.floorsApplied.map((floor) => floor.reason);
+  const drainedAndIdle = () =>
+    poolSections([
+      { address: 'DRAINED_SOL', volume: '0', exitUsd: '0.5' },
+      { address: 'DRAINED_USDC', pair: USDC, volume: '0', exitUsd: '12' },
+    ]);
+
+  it('keeps "liquidity pulled" (80) when every trusted pool is drained and has no trades', () => {
+    const result = assess(drainedAndIdle());
+    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 80, reason: 'LIQUIDITY_PULLED' });
+    expect(reasons(result)).not.toContain('NO_ACTIVE_EXIT');
+    expect(result.score).toBeGreaterThanOrEqual(80);
+    expect(result.band).toBe('critical');
+    // What is left is shown apart; the exit liquidity value still comes from active pools only.
+    expect(findingOf(result, 'exitLiquidity').measured).toMatchObject({
+      exitLiquidityUsd: 0,
+      idleExitLiquidityUsd: 12.5,
+      inactivePairPools: 2,
+      poolsCounted: 0,
+      referencePoolAddress: null,
+    });
+  });
+
+  it('keeps "no trades" (60) when the idle trusted pools still hold real liquidity together', () => {
+    const result = assess(
+      poolSections([
+        { address: 'DRAINED_SOL', volume: '0', exitUsd: '0.5' },
+        { address: 'FULL_USDC', pair: USDC, volume: '0', exitUsd: '250000' },
+      ]),
+    );
+    expect(result.floorsApplied).toContainEqual({ ruleId: 'exitLiquidity', minScore: 60, reason: 'NO_ACTIVE_EXIT' });
+    expect(reasons(result)).not.toContain('LIQUIDITY_PULLED');
+    expect(result.band).toBe('high');
+    expect(findingOf(result, 'exitLiquidity').measured).toMatchObject({ idleExitLiquidityUsd: 250_000.5 });
+  });
+
+  it.each([
+    ['the scan stopped before the end of the pool list', { scan: 'active_pools_ended' as const }],
+    ['the composition of the idle pools could not be read', { composition: unavailable<never>('pools-multi', 'rate_limited') }],
+  ])('keeps "no trades" (60), never a made-up pull, when the leftovers are not known: %s', (_case, options) => {
+    const result = assess(poolSections([{ address: 'DRAINED_SOL', volume: '0', exitUsd: '0.5' }], options));
+    expect(findingOf(result, 'exitLiquidity').measured).toMatchObject({ idleExitLiquidityUsd: null });
+    expect(reasons(result)).toContain('NO_ACTIVE_EXIT');
+    expect(reasons(result)).not.toContain('LIQUIDITY_PULLED');
+  });
+
+  it('counts "no trades in the last 24 hours" as known data: the share of the check is not lowered', () => {
+    const result = assess({ ...drainedAndIdle(), tokenTrades: trades([]) });
+    for (const ruleId of ['sellPressurePools', 'sellPressureTrades', 'volumeToLiquidity', 'priceChange24h'] as const) {
+      expect(findingOf(result, ruleId)).toMatchObject({ status: 'ok', level: 0, measured: { noTrades24h: true } });
+    }
+    expect(result.confidence).toBe(assess().confidence);
+  });
+
+  it.each([
+    ['the only trusted pool has an unreadable volume', [{ address: 'NO_VOLUME', volume: null }]],
+    [
+      'an untrusted pool still trades',
+      [
+        { address: 'IDLE_SOL', volume: '0', exitUsd: '0.5' },
+        { address: 'BUSY_OTHER', pair: OTHER, volume: '50000' },
+      ],
+    ],
+  ])('never says "no trades" when %s: the rules stay as they were', (_case, specs) => {
+    const result = assess(poolSections(specs));
+    for (const ruleId of ['sellPressurePools', 'volumeToLiquidity', 'priceChange24h'] as const) {
+      const finding = findingOf(result, ruleId);
+      expect(finding.measured.noTrades24h, ruleId).toBeUndefined();
+      // Sell pressure still reads its own 24h counts; volume and price have nothing to go on.
+      if (ruleId !== 'sellPressurePools') expect(finding.status, ruleId).toBe('unknown');
+    }
+  });
+
+  it('never calls a token without trusted-pair pools "no trades": that stays unknown or not applicable', () => {
+    const result = assess(poolSections([{ address: 'OTHER_PAIR', pair: OTHER, volume: '0' }]));
+    for (const ruleId of ['volumeToLiquidity', 'priceChange24h'] as const) {
+      expect(findingOf(result, ruleId).measured.noTrades24h).toBeUndefined();
+    }
   });
 });
 
@@ -636,5 +734,45 @@ describe('pitfall: top holders may be exchanges or pools', () => {
       'TOP_HOLDERS_MAY_BE_EXCHANGES_OR_POOLS',
       'HOLDERS_FROM_TOP_HOLDERS',
     ]);
+  });
+});
+
+describe('pitfall: Token-2022 extensions that look set but are not, and ones the node cannot decode', () => {
+  const HOLDER = '3sNBr7kMccME5D55xNgsmYpZnzPgP2g12CixAajXypn6';
+  const extensions = (assessment: RiskAssessment) => findingOf(assessment, 'tokenExtensions');
+
+  it('a transfer hook extension with no program (PYUSD) is no hook: no risk, but its authority can set one', () => {
+    const result = assess({
+      mintAccount: token2022Account({ names: ['transferHook'], transferHook: { program: null, authority: HOLDER } }),
+    });
+    expect(extensions(result)).toMatchObject({
+      status: 'ok',
+      level: 0,
+      measured: { transferHookProgram: null, transferHookAuthority: HOLDER },
+    });
+  });
+
+  it('a delegate extension with a null delegate is no permanent delegate: no floor', () => {
+    const result = assess({ mintAccount: token2022Account({ names: ['permanentDelegate'], permanentDelegate: null }) });
+    expect(extensions(result)).toMatchObject({ status: 'ok', floor: { triggered: false } });
+    expect(result.floorsApplied).toEqual([]);
+  });
+
+  it('the newer fee setting may not be in effect yet: the higher of the two counts, never the lower', () => {
+    const lowered = assess({ mintAccount: token2022Account({ names: ['transferFeeConfig'], transferFee: feeConfig(3_000, 100) }) });
+    const raised = assess({ mintAccount: token2022Account({ names: ['transferFeeConfig'], transferFee: feeConfig(100, 3_000) }) });
+    expect(extensions(lowered)).toMatchObject({ level: 1, measured: { transferFeePercent: 30 } });
+    expect(extensions(raised)).toMatchObject({ level: 1, measured: { transferFeePercent: 30 } });
+  });
+
+  it('an extension the node could not decode loses its name: never read as "none"', () => {
+    const result = assess({ mintAccount: token2022Account({ unreadable: 1 }) });
+    expect(extensions(result)).toMatchObject({ status: 'unknown', unknownReason: 'unreadable' });
+    expect(result.range.max).toBeGreaterThanOrEqual(RISK_CONFIG.rules.tokenExtensions.permanentDelegate.floor.minScore);
+  });
+
+  it('CoinGecko never states the extensions: without the mint account they stay unknown, never "none"', () => {
+    const result = assess({ mintAccount: unavailable('solana-rpc-mint-account', 'skipped') });
+    expect(extensions(result)).toMatchObject({ status: 'unknown', unknownReason: 'skipped' });
   });
 });

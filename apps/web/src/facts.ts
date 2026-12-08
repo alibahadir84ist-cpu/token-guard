@@ -4,7 +4,10 @@
  */
 import type { FactMark, ReportDetails, ReportItem, ReportLanguage, RiskBand, RuleId } from '@token-guard/core/browser';
 
-/** The label's main rows, always in this order. A rule the report does not carry is left out. */
+/**
+ * The label's main rows, always in this order: the token's Token-2022 extensions come last, as one
+ * row. A rule the report does not carry is left out (a recording made before the rule existed).
+ */
 export const MAIN_ROWS: readonly RuleId[] = [
   'exitLiquidity',
   'holderConcentration',
@@ -13,6 +16,7 @@ export const MAIN_ROWS: readonly RuleId[] = [
   'freezeAuthority',
   'sellPressurePools',
   'sellPressureTrades',
+  'tokenExtensions',
 ];
 
 /** The rows under "Other signals", in this order. */

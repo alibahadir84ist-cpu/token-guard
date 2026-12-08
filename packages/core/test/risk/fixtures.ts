@@ -23,7 +23,7 @@ import type {
   TradesResponse,
 } from '../../src/coingecko/types';
 import { RISK_CONFIG } from '../../src/risk/config';
-import { MINT_ACCOUNT_SOURCE_ID, mintAccountPath, type MintAccount } from '../../src/solana/rpc';
+import { MINT_ACCOUNT_SOURCE_ID, mintAccountPath, noExtensions, type MintAccount } from '../../src/solana/rpc';
 
 export const TOKEN = 'TestMint1111111111111111111111111111111111';
 /** A counterpart that is NOT a trusted quote token. */
@@ -143,15 +143,18 @@ function isActiveSpec(spec: PoolSpec): boolean {
 }
 
 /**
- * Both pool sections, built the way the snapshot builds them: composition is only looked up for
- * active pools whose counterpart is a trusted quote token.
+ * Both pool sections, built the way the snapshot builds them: composition is looked up for the
+ * active pools whose counterpart is a trusted quote token, or, when none of them is active, for
+ * the inactive ones (to tell pulled liquidity from an exit that is only idle).
  */
 export function poolSections(
   specs: PoolSpec[],
   options: { scan?: PoolScanEnd; composition?: SectionResult<PoolCompositionData> } = {},
 ): Pick<RawTokenSnapshot['sections'], 'topPools' | 'poolComposition'> {
   const trusted = new Set(RISK_CONFIG.exitLiquidity.trustedQuoteTokens.map((q) => q.mint));
-  const eligible = specs.filter((spec) => trusted.has(spec.pair ?? SOL) && isActiveSpec(spec));
+  const paired = specs.filter((spec) => trusted.has(spec.pair ?? SOL));
+  const active = paired.filter(isActiveSpec);
+  const eligible = active.length > 0 ? active : paired.filter((spec) => spec.volume !== null && !isActiveSpec(spec));
   const defaultComposition =
     eligible.length === 0
       ? unavailable<PoolCompositionData>('pools-multi', 'skipped')
@@ -264,13 +267,38 @@ export function coinData(categories: string[]) {
   return ok<CoinDataResponse>('coin-data', { id: 'coin', categories });
 }
 
-/** A mint account read over Solana RPC. Default: an SPL Token mint with both authorities removed. */
+/**
+ * A mint account read over Solana RPC. Default: an SPL Token mint with both authorities removed and,
+ * like every SPL Token mint, no extensions.
+ */
 export function mintAccount(overrides: Partial<MintAccount> = {}) {
   return ok<MintAccount>(
     MINT_ACCOUNT_SOURCE_ID,
-    { program: 'spl-token', mintAuthority: null, freezeAuthority: null, slot: 1, ...overrides },
+    {
+      program: 'spl-token',
+      mintAuthority: null,
+      freezeAuthority: null,
+      extensions: noExtensions(),
+      slot: 1,
+      ...overrides,
+    },
     mintAccountPath(TOKEN),
   );
+}
+
+/** One transfer fee setting in basis points (100 = 1%), from epoch 600, without a real cap. */
+export function transferFee(basisPoints: number, epoch = 600) {
+  return { epoch, basisPoints, maximumFee: Number.MAX_SAFE_INTEGER };
+}
+
+/** The transferFeeConfig extension with the same fee in both settings, unless `newer` is given. */
+export function feeConfig(olderBps: number, newerBps = olderBps, authority: string | null = null) {
+  return { older: transferFee(olderBps), newer: transferFee(newerBps, 601), authority };
+}
+
+/** A Token-2022 mint account with the given extensions over none (both authorities removed). */
+export function token2022Account(extensions: Partial<MintAccount['extensions']> = {}) {
+  return mintAccount({ program: 'spl-token-2022', extensions: { ...noExtensions(), ...extensions } });
 }
 
 export function healthySections(): RawTokenSnapshot['sections'] {
@@ -298,8 +326,8 @@ export function healthySections(): RawTokenSnapshot['sections'] {
     topHolders: holders(Array.from({ length: 10 }, () => ({}))),
     tokenTrades: trades(balanced),
     coinData: unavailable<CoinDataResponse>('coin-data', 'skipped'),
-    // CoinGecko gives both authorities here, so the mint account is not read.
-    mintAccount: unavailable<MintAccount>(MINT_ACCOUNT_SOURCE_ID, 'skipped'),
+    // Read over Solana RPC: an SPL Token mint, so no extensions. CoinGecko gives both authorities.
+    mintAccount: mintAccount(),
   };
 }
 

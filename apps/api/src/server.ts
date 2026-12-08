@@ -43,8 +43,8 @@ app.listen(port, (error) => {
   }
   if (!solanaRpc) {
     console.warn(
-      'Note: SOLANA_RPC_URL is not set; an authority that CoinGecko leaves empty stays unknown, ' +
-        'and wallet scans are unavailable.',
+      'Note: SOLANA_RPC_URL is not set; the token extensions stay unknown, and so does an authority that CoinGecko leaves empty; ' +
+        'wallet scans are unavailable.',
     );
   }
 });

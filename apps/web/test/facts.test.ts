@@ -10,10 +10,12 @@ import {
   marksUsed,
   verdictMark,
 } from '../src/facts';
+import { withClassicMint } from './token-extensions';
 
-const [assessment] = proRun as unknown as RiskAssessment[];
-if (!assessment) throw new Error('empty demo fixture');
-const { details } = toTokenCheck(assessment).reports.en;
+const [recorded] = proRun as unknown as RiskAssessment[];
+if (!recorded) throw new Error('empty demo fixture');
+// Recorded before the token extensions rule: its row is added as a classic SPL mint's.
+const { details } = toTokenCheck(withClassicMint(recorded)).reports.en;
 
 const ids = (items: readonly ReportItem[]) => items.map((item) => item.ruleId);
 
@@ -45,6 +47,14 @@ describe('label rows', () => {
   it('leaves out a rule the report does not carry', () => {
     const rows = labelRows({ ...details, unknowns: [] });
     expect(ids(rows.main)).toEqual(MAIN_ROWS.filter((id) => id !== 'mintAuthority' && id !== 'freezeAuthority'));
+    // A recording made before the token extensions rule existed has no row for it.
+    const recordedRows = labelRows(toTokenCheck(recorded).reports.en.details);
+    expect(ids(recordedRows.main)).toEqual(MAIN_ROWS.filter((id) => id !== 'tokenExtensions'));
+  });
+
+  it('puts the token extensions row last among the main rows, before the other signals', () => {
+    expect(MAIN_ROWS.at(-1)).toBe('tokenExtensions');
+    expect(OTHER_ROWS).not.toContain('tokenExtensions');
   });
 
   it('explains only the marks the label uses, in legend order', () => {

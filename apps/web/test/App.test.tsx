@@ -35,18 +35,26 @@ describe('App', () => {
   });
 
   it('shows the recorded NIGHT label on a first visit, marked as an example', () => {
-    expect(english).toContain('<p class="label-strip">Example, recorded 6 Dec 2026, 09:21 UTC</p>');
+    expect(english).toContain('<p class="label-strip">Example, recorded 8 Dec 2026, 09:25 UTC</p>');
     expect(english).toContain('<p class="label-token">Midnight (NIGHT)</p>');
-    expect(turkish).toContain('<p class="label-strip">Örnek, 6 Ara 2026 09:21 UTC&#x27;de kaydedildi</p>');
+    expect(turkish).toContain('<p class="label-strip">Örnek, 8 Ara 2026 09:25 UTC&#x27;de kaydedildi</p>');
     expect(english).not.toContain('label-loading');
   });
 
-  it('shows an example where every rule had data: authorities from Solana RPC, both volume amounts', () => {
+  it('shows an example where every rule had data: pulled liquidity after trading stopped, extensions from Solana RPC', () => {
     expect(english).toContain('<div class="under-label" lang="en"><p>Share of the check that could be run: 100%.</p></div>');
     expect(english).not.toContain('class="label-note"');
     expect(english).toContain('<dd>Solana RPC (mint account) (mintAuthority)</dd>');
-    expect(english).toContain('<span class="fact-value">$690K\u00A0volume / &lt;\u00A0$1\u00A0liquidity</span>');
-    expect(turkish).toContain('<span class="fact-value">hacim\u00A0690\u00A0bin\u00A0$ / likidite\u00A0&lt;\u00A01\u00A0$</span>');
+    expect(english).toContain('<dd>Solana RPC (mint account) (extensions)</dd>');
+    // The pull is remembered once the pools stop trading: what is left, and no trades.
+    expect(english).toContain('<span class="fact-value">less than $1 left, no trades in 24 hours</span>');
+    expect(turkish).toContain('<span class="fact-value">kalan: 1 dolardan az, 24 saatte işlem yok</span>');
+    expect(english).toContain('Score at least 80: liquidity pulled.');
+    // No trade is a known value, never "unknown".
+    expect(english).toContain('<span class="fact-value">no trades in the last 24 hours</span>');
+    expect(turkish).toContain('<span class="fact-value">son 24 saatte işlem yok</span>');
+    expect(english).toContain('<span class="fact-value">none</span>');
+    expect(english).not.toContain('<span class="fact-value">unknown</span>');
   });
 
   it('offers three tokens to try, with the dated fact under NIGHT', () => {

@@ -845,7 +845,7 @@ summary {
   margin-top: 4px;
 }
 
-/* The wallet strip: one row per token, the label's seven main rows as columns. */
+/* The wallet strip: one row per token, the label's eight main rows as columns. */
 
 /* The heavy rule fills up as the tokens are checked. */
 .strip-meter {
@@ -920,7 +920,7 @@ summary {
   text-align: center;
 }
 
-/* Column names run upwards, as on a printed comparison chart, so seven columns fit a label's width. */
+/* Column names run upwards, as on a printed comparison chart, so eight columns fit a label's width. */
 .strip-head-mark span {
   display: inline-block;
   writing-mode: vertical-rl;
@@ -1336,14 +1336,38 @@ summary {
   }
 }
 
-/* The narrowest phones: the columns get just wide enough for their marks, the name keeps the rest. */
-@media (max-width: 380px) {
-  .strip-table .strip-head-risk {
-    width: 38px;
+/* Narrow phones: the token column keeps just the width its short mint needs (the chevron, its gap
+   and nine Fragment Mono characters: 12 + 8 + 72 + 6 px), and the eight mark columns share the rest,
+   so the mint never runs under the verdict. */
+@media (max-width: 420px) {
+  .strip-table .strip-head-token {
+    width: 98px;
   }
 
   .strip-table .strip-head-mark {
-    width: 22px;
+    width: auto;
+  }
+
+  .strip-mark .mark {
+    width: 20px;
+    height: 20px;
+  }
+
+  .strip-mark .mark svg {
+    width: 9px;
+    height: 9px;
+  }
+}
+
+/* The narrowest phones: the chevron is gone and the mint is smaller (61 + 6 px), the columns get just
+   wide enough for their marks, the name keeps the rest. */
+@media (max-width: 380px) {
+  .strip-table .strip-head-token {
+    width: 68px;
+  }
+
+  .strip-table .strip-head-risk {
+    width: 38px;
   }
 
   .strip-mark .mark {
@@ -1387,5 +1411,24 @@ summary {
 
   .strip-mint {
     font-size: 0.6875rem;
+  }
+}
+
+/* 320 px: eight marks in about 20 px each. */
+@media (max-width: 340px) {
+  .strip-mark .mark {
+    width: 16px;
+    height: 16px;
+    font-size: 0.6875rem;
+  }
+
+  .strip-mark .mark svg {
+    width: 7px;
+    height: 7px;
+  }
+
+  .strip-bar-mark {
+    width: 12px;
+    height: 12px;
   }
 }

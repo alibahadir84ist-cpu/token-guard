@@ -10,6 +10,7 @@ import {
   type RawTokenSnapshot,
   type SectionResult,
 } from '../coingecko/snapshot';
+import type { MintExtensions } from '../solana/rpc';
 import type { RiskConfig, RuleSettings, StepTable, ValueFloors } from './config';
 import {
   HOURS_PER_DAY,
@@ -150,6 +151,9 @@ function poolScanNotes(snapshot: RawTokenSnapshot, scope: 'active' | 'all'): Not
 /** Most pools a note lists by name; the note also carries the full count. */
 const MAX_POOLS_LISTED = 10;
 
+/** A transfer fee is set in basis points: 100 of them make 1%. */
+const BASIS_POINTS_PER_PERCENT = 100;
+
 function poolList(pools: readonly PoolFact[]) {
   return [...pools]
     .sort((a, b) => (b.reserveUsd ?? 0) - (a.reserveUsd ?? 0))
@@ -251,10 +255,17 @@ function exitLiquidity(ctx: RuleContext): Finding {
       },
     });
   }
+  // The trusted side left in the pools not traded in 24 hours. Known only when the scan reached the
+  // end of the list and every one of them has a composition; never the exit liquidity value itself.
+  const idleUsd =
+    topPools.data.complete && inactive.length > 0 && inactive.every((pool) => pool.idleCounterpartUsd !== null)
+      ? inactive.reduce((sum, pool) => sum + (pool.idleCounterpartUsd ?? 0), 0)
+      : null;
   const measured = {
     poolsScanned: ctx.pools.length,
     trustedPairPools: trusted.length,
     inactivePairPools: inactive.length,
+    idleExitLiquidityUsd: idleUsd,
     poolsCounted: counted.length,
     poolsWithoutComposition: withoutComposition.length,
     poolsWithoutVolume: withoutVolume.length,
@@ -273,12 +284,18 @@ function exitLiquidity(ctx: RuleContext): Finding {
   const total = exitLiquidityUsd(counted);
   const { level, threshold, step } = levelFrom(total, settings.table);
   let floor = valueFloor(total, settings.exitFloors);
-  // Nothing was pulled when there never was a trusted pair, or when no trusted pair was traded in the
-  // last 24 hours: the floor for a missing exit, with an accurate reason.
+  // Nothing was pulled when there never was a trusted pair: the floor for a missing exit. When no
+  // trusted pair was traded in the last 24 hours, what is left in those pools decides: almost nothing
+  // means the liquidity was pulled (the stronger floor, ahead of "no trades"), real liquidity means the
+  // pools are only idle. Unknown leftovers keep "no trades" (the user's decision, 2026-12-08).
   if (floor?.triggered && trusted.length === 0) {
     floor = { ...missingExit.noTrustedPair, triggered: true };
   } else if (floor?.triggered && paired.length === 0) {
-    floor = { ...missingExit.noActivePair, triggered: true };
+    const pulled = idleUsd === null ? null : valueFloor(idleUsd, settings.exitFloors);
+    floor =
+      pulled?.triggered && pulled.minScore > missingExit.noActivePair.minScore
+        ? pulled
+        : { ...missingExit.noActivePair, triggered: true };
   }
   return finding('exitLiquidity', settings, {
     level,
@@ -311,6 +328,19 @@ export function valueFloor(value: number | null, floors: ValueFloors): Finding['
     if (!strongest || step.minScore > strongest.minScore) strongest = step;
   }
   return strongest ? { minScore: strongest.minScore, triggered: false, reason: strongest.reason } : null;
+}
+
+/**
+ * The token has pools against a trusted quote token and no pool at all was traded in the last 24
+ * hours: every active pool was scanned (active pools come first, docs/endpoints.md Note 9) and every
+ * scanned pool has a readable 24h volume of zero. A measurement: the rules on those pools say "no
+ * trades in the last 24 hours", never "unknown". An unreadable volume, or an untrusted pool that
+ * still trades, keeps the rules as they were.
+ */
+function noTradesOnExit(ctx: RuleContext): boolean {
+  const { topPools } = ctx.snapshot.sections;
+  if (topPools.status !== 'ok' || ctx.pools === null || !topPools.data.activeComplete) return false;
+  return trustedPairPools(ctx.pools).length > 0 && ctx.pools.every((pool) => pool.activity === 'inactive');
 }
 
 function poolAge(ctx: RuleContext): Finding {
@@ -437,6 +467,103 @@ function authority(
   });
 }
 
+/** The transfer fee in percent: the higher of the two settings, so a raise already set counts now. */
+export function transferFeePercent(fee: MintExtensions['transferFee']): number | null {
+  return fee === null ? null : Math.max(fee.older.basisPoints, fee.newer.basisPoints) / BASIS_POINTS_PER_PERCENT;
+}
+
+/**
+ * Token-2022 extensions on the mint account (Solana RPC). The level is the highest of the extensions
+ * found, and a permanent delegate also sets a floor. Only the mint account shows them: when it could
+ * not be read the rule is unknown, and the floor it could impose lifts the top of the range.
+ */
+function tokenExtensions(ctx: RuleContext): Finding {
+  const settings = ctx.config.rules.tokenExtensions;
+  const { mintAccount } = ctx.snapshot.sections;
+  const sources = [source(mintAccount, ['extensions'])];
+  const delegateFloor = settings.permanentDelegate.floor;
+  if (mintAccount.status !== 'ok') {
+    return finding('tokenExtensions', settings, {
+      ...unknown(mintAccount.reason, sources),
+      floor: { ...delegateFloor, triggered: false },
+    });
+  }
+  const { program, extensions } = mintAccount.data;
+  const feePercent = transferFeePercent(extensions.transferFee);
+  const fee = feePercent === null ? null : matchStep(feePercent, settings.transferFee);
+  // A permanent delegate on a verified issuer-controlled token (the same test as for the
+  // authorities) is a caution without a floor. If the issuer check failed it stays a strong risk:
+  // missing data never makes a token look safer.
+  const { issuer } = ctx;
+  const delegateSet = extensions.permanentDelegate !== null;
+  const delegateIssuer = delegateSet && issuer.status === 'controlled' ? issuer : null;
+  const delegateLevel = !delegateSet
+    ? 0
+    : delegateIssuer
+      ? settings.permanentDelegate.issuerControlledLevel
+      : settings.permanentDelegate.level;
+  const levels = [
+    delegateLevel,
+    fee?.level ?? 0,
+    extensions.transferHook?.program ? settings.transferHookLevel : 0,
+    extensions.nonTransferable ? settings.nonTransferableLevel : 0,
+    extensions.defaultAccountState === 'frozen' ? settings.frozenByDefaultLevel : 0,
+  ];
+  const level = Math.max(...levels);
+  const measured: Record<string, NoteScalar> = {
+    tokenProgram: program,
+    extensions: extensions.names.join(', '),
+    unreadableExtensions: extensions.unreadable,
+    permanentDelegate: extensions.permanentDelegate,
+    transferFeePercent: feePercent,
+    // The level the fee alone set (0 under every threshold), so a report words only a fee that is a risk as one.
+    transferFeeLevel: fee?.level ?? (feePercent === null ? null : 0),
+    transferFeeOlderPercent: extensions.transferFee
+      ? extensions.transferFee.older.basisPoints / BASIS_POINTS_PER_PERCENT
+      : null,
+    transferFeeNewerPercent: extensions.transferFee
+      ? extensions.transferFee.newer.basisPoints / BASIS_POINTS_PER_PERCENT
+      : null,
+    transferFeeNewerEpoch: extensions.transferFee?.newer.epoch ?? null,
+    transferFeeAuthority: extensions.transferFee?.authority ?? null,
+    transferHookProgram: extensions.transferHook?.program ?? null,
+    transferHookAuthority: extensions.transferHook?.authority ?? null,
+    nonTransferable: extensions.nonTransferable,
+    defaultAccountState: extensions.defaultAccountState,
+    permanentDelegateIssuerCategory: delegateIssuer?.matchedCategory ?? null,
+  };
+  const floor = { ...delegateFloor, triggered: delegateSet && delegateIssuer === null };
+  const issuerSources = delegateSet
+    ? [source(ctx.snapshot.sections.tokenInfo, ['coingecko_coin_id', 'gt_verified']), source(ctx.snapshot.sections.coinData, ['categories'])]
+    : [];
+  const notes: Note[] = delegateIssuer
+    ? [
+        {
+          code: 'ISSUER_CONTROLLED',
+          params: { authority: 'permanentDelegate', category: delegateIssuer.matchedCategory, gtVerified: delegateIssuer.gtVerified },
+        },
+      ]
+    : delegateSet && issuer.status === 'unknown'
+      ? [{ code: 'ISSUER_STATUS_UNKNOWN', params: { reason: issuer.reason } }]
+      : [];
+  // An entry the node could not decode may be one of the checked extensions: without a risk found,
+  // the rule cannot say "none".
+  if (level === 0 && extensions.unreadable > 0) {
+    return finding('tokenExtensions', settings, { ...unknown('unreadable', sources), measured, floor, notes });
+  }
+  // The fee's threshold is shown when the fee set the level.
+  const feeSetLevel = fee !== null && fee.level === level;
+  return finding('tokenExtensions', settings, {
+    level,
+    threshold: feeSetLevel ? fee.label : null,
+    step: feeSetLevel ? fee.step : null,
+    floor,
+    measured,
+    sources: [...sources, ...issuerSources],
+    notes,
+  });
+}
+
 function holderConcentration(ctx: RuleContext): Finding {
   const settings = ctx.config.rules.holderConcentration;
   const { tokenInfo, topHolders } = ctx.snapshot.sections;
@@ -537,6 +664,17 @@ function sellPressureTrades(ctx: RuleContext): Finding {
     sellUsd: flow.sellUsd,
     windowSeconds,
   };
+  // The trades are asked for one day (trading_period=1d): an empty answer means no trade at all in
+  // the last 24 hours, a measurement rather than a small sample.
+  if ((tokenTrades.data.data ?? []).length === 0) {
+    return finding('sellPressureTrades', settings, {
+      level: 0,
+      weight,
+      measured: { ...measured, noTrades24h: true },
+      sources,
+      notes,
+    });
+  }
   const totalUsd = flow.buyUsd + flow.sellUsd;
   if (flow.buyCount + flow.sellCount < settings.minDirectionalTrades || totalUsd <= 0) {
     return finding('sellPressureTrades', settings, {
@@ -587,6 +725,14 @@ function sellPressurePools(ctx: RuleContext): Finding {
     },
   ];
   const measured = { buys, sells, pools: pools.length };
+  if (noTradesOnExit(ctx)) {
+    return finding('sellPressurePools', settings, {
+      level: 0,
+      measured: { ...measured, noTrades24h: true },
+      sources: [...sources, source(topPools, ['volume_usd.h24'])],
+      notes,
+    });
+  }
   if (buys + sells < settings.minTransactions) {
     return finding('sellPressurePools', settings, {
       ...unknown('insufficient_sample', sources, notes),
@@ -618,6 +764,9 @@ function volumeToLiquidity(ctx: RuleContext): Finding {
   const liquidityUsd = exitLiquidityUsd(pools);
   const measured = { volumeH24Usd: volume, exitLiquidityUsd: liquidityUsd, pools: pools.length };
   if (pools.length === 0) {
+    if (noTradesOnExit(ctx)) {
+      return finding('volumeToLiquidity', settings, { level: 0, measured: { ...measured, noTrades24h: true }, sources });
+    }
     const reason = exitPools(ctx.pools).length === 0 ? 'not_applicable' : reasonOf(poolComposition);
     return finding('volumeToLiquidity', settings, { ...unknown(reason, sources), measured });
   }
@@ -648,6 +797,14 @@ function priceChange24h(ctx: RuleContext): Finding {
     return finding('priceChange24h', settings, unknown(reasonOf(topPools), sources));
   }
   const pool = ctx.reference;
+  if (!pool && noTradesOnExit(ctx)) {
+    // Not traded, so no price was made in the last 24 hours: nothing moved.
+    return finding('priceChange24h', settings, {
+      level: 0,
+      measured: { noTrades24h: true },
+      sources: [source(topPools, ['volume_usd.h24'])],
+    });
+  }
   if (!pool) {
     const reason = exitPools(ctx.pools).length === 0 ? 'not_applicable' : reasonOf(poolComposition);
     return finding('priceChange24h', settings, unknown(reason, sources));
@@ -746,6 +903,7 @@ export const RULES: { readonly [K in RuleId]: (ctx: RuleContext) => Finding } = 
   poolAge,
   mintAuthority: (ctx) => authority('mintAuthority', 'mint_authority', ctx),
   freezeAuthority: (ctx) => authority('freezeAuthority', 'freeze_authority', ctx),
+  tokenExtensions,
   holderConcentration,
   sellPressureTrades,
   sellPressurePools,

@@ -167,7 +167,7 @@ export function rowsInOrder(rows: readonly ScanRow[]): ScanRow[] {
 }
 
 /**
- * The mark of each of the label's seven main rows, in the label's order. A rule the report does not
+ * The mark of each of the label's eight main rows, in the label's order. A rule the report does not
  * carry is unknown (?): missing data never looks like "no risk found".
  */
 export function rowMarks(check: TokenCheck): Array<{ rule: RuleId; mark: FactMark }> {

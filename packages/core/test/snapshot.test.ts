@@ -3,7 +3,7 @@ import { CoinGeckoClient, type FetchLike } from '../src/coingecko/client';
 import { MAX_COMPOSITION_POOLS, fetchRawTokenSnapshot } from '../src/coingecko/snapshot';
 import { RISK_CONFIG } from '../src/risk/config';
 import { InvalidAddressError, isSolanaAddress } from '../src/solana/address';
-import { SPL_TOKEN_PROGRAM_ID, SolanaRpcClient } from '../src/solana/rpc';
+import { SPL_TOKEN_PROGRAM_ID, SolanaRpcClient, noExtensions } from '../src/solana/rpc';
 
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const SOL = 'So11111111111111111111111111111111111111112';
@@ -204,6 +204,23 @@ describe('pool composition lookup (exit liquidity)', () => {
     expect(sections.poolComposition).toMatchObject({
       status: 'ok',
       data: { eligible: 1, requested: ['LIVE'], complete: true },
+    });
+  });
+
+  it('asks for the idle trusted pools when none is active, to tell pulled liquidity from idle pools', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/pools`]: {
+        body: { data: [pool('DEAD_1', SOL, '0'), pool('DEAD_2', SOL, '0.0'), pool('UNREADABLE', SOL, null), pool('ELSE', OTHER, '0')] },
+      },
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW });
+
+    expect(sections.poolComposition).toMatchObject({
+      status: 'ok',
+      data: { eligible: 2, requested: ['DEAD_1', 'DEAD_2'], complete: true },
     });
   });
 
@@ -457,7 +474,7 @@ describe('coin categories lookup (authority pitfall)', () => {
   });
 });
 
-describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority empty)', () => {
+describe('mint account (Solana RPC): the extensions, and the authorities CoinGecko leaves empty', () => {
   /** Obviously fake; a provider URL can carry a key, so it must never reach a snapshot. */
   const FAKE_RPC_URL = 'https://rpc.example.invalid/?api-key=test-not-a-real-key-0000';
   const HOLDER = '3sNBr7kMccME5D55xNgsmYpZnzPgP2g12CixAajXypn6';
@@ -484,7 +501,7 @@ describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority 
     return { rpcFetch, solanaRpc: new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: rpcFetch }) };
   }
 
-  it('does not call the RPC when CoinGecko states both authorities', async () => {
+  it('reads the mint account even when CoinGecko states both authorities: only it shows the extensions', async () => {
     const fetchMock = routedFetch({
       ...fullRoutes,
       [`/tokens/${USDC}/info`]: tokenInfo({ mint_authority: 'no', freeze_authority: 'no' }),
@@ -494,11 +511,21 @@ describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority 
 
     const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc });
 
-    expect(rpcFetch).not.toHaveBeenCalled();
+    expect(rpcFetch).toHaveBeenCalledTimes(1);
+    expect(sections.mintAccount).toMatchObject({ status: 'ok', data: { program: 'spl-token', extensions: noExtensions() } });
+    // CoinGecko's "no" still decides the authorities: the coin categories are not needed.
+    expect(sections.coinData).toMatchObject({ status: 'unavailable', reason: 'skipped' });
+  });
+
+  it('says the mint account was not read when SOLANA_RPC_URL is not set', async () => {
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: routedFetch(fullRoutes) });
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW });
+
     expect(sections.mintAccount).toMatchObject({
       status: 'unavailable',
       reason: 'skipped',
-      detail: 'Not needed: CoinGecko gave both authorities',
+      detail: 'SOLANA_RPC_URL is not set',
     });
   });
 
@@ -517,7 +544,7 @@ describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority 
       status: 'ok',
       endpointId: 'solana-rpc-mint-account',
       path: `getAccountInfo/${USDC}`,
-      data: { program: 'spl-token', mintAuthority: null, freezeAuthority: null, slot: 7 },
+      data: { program: 'spl-token', mintAuthority: null, freezeAuthority: null, extensions: noExtensions(), slot: 7 },
     });
     // Both authorities are closed: the coin categories are not needed.
     expect(sections.coinData).toMatchObject({ status: 'unavailable', reason: 'skipped' });
@@ -530,7 +557,13 @@ describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority 
     });
     const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
     const { rpcFetch, solanaRpc } = mockRpc({ mintAuthority: null, freezeAuthority: null });
-    const alreadyRead = { program: 'spl-token' as const, mintAuthority: HOLDER, freezeAuthority: null, slot: 9 };
+    const alreadyRead = {
+      program: 'spl-token' as const,
+      mintAuthority: HOLDER,
+      freezeAuthority: null,
+      extensions: noExtensions(),
+      slot: 9,
+    };
 
     const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc, mintAccount: alreadyRead });
 
@@ -541,6 +574,27 @@ describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority 
       path: `getAccountInfo/${USDC}`,
       data: alreadyRead,
     });
+  });
+
+  it('keeps a mint account the caller already read even when CoinGecko states both authorities', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/info`]: tokenInfo({ mint_authority: 'no', freeze_authority: 'no' }),
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const { rpcFetch, solanaRpc } = mockRpc({ mintAuthority: null, freezeAuthority: null });
+    const alreadyRead = {
+      program: 'spl-token-2022' as const,
+      mintAuthority: null,
+      freezeAuthority: null,
+      extensions: { ...noExtensions(), names: ['permanentDelegate'], permanentDelegate: HOLDER },
+      slot: 9,
+    };
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc, mintAccount: alreadyRead });
+
+    expect(rpcFetch).not.toHaveBeenCalled();
+    expect(sections.mintAccount).toMatchObject({ status: 'ok', data: alreadyRead });
   });
 
   it('looks up the coin categories when the mint account shows an open authority', async () => {
@@ -555,6 +609,26 @@ describe('mint account fallback (Solana RPC, when CoinGecko leaves an authority 
     const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, solanaRpc });
 
     expect(sections.mintAccount).toMatchObject({ status: 'ok', data: { mintAuthority: HOLDER } });
+    expect(sections.coinData).toMatchObject({ status: 'ok', data: { categories: ['Stablecoins'] } });
+  });
+
+  it('looks up the coin categories for a permanent delegate even when both authorities are closed', async () => {
+    const fetchMock = routedFetch({
+      ...fullRoutes,
+      [`/tokens/${USDC}/info`]: tokenInfo({ coingecko_coin_id: 'paypal-usd', mint_authority: 'no', freeze_authority: 'no' }),
+      '/coins/paypal-usd': { body: { id: 'paypal-usd', categories: ['Stablecoins'] } },
+    });
+    const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: fetchMock });
+    const alreadyRead = {
+      program: 'spl-token-2022' as const,
+      mintAuthority: null,
+      freezeAuthority: null,
+      extensions: { ...noExtensions(), names: ['permanentDelegate'], permanentDelegate: HOLDER },
+      slot: 9,
+    };
+
+    const { sections } = await fetchRawTokenSnapshot(client, USDC, { now: FIXED_NOW, mintAccount: alreadyRead });
+
     expect(sections.coinData).toMatchObject({ status: 'ok', data: { categories: ['Stablecoins'] } });
   });
 

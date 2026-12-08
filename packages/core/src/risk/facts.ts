@@ -30,7 +30,8 @@ export type FiguresPerspective = NonNullable<EndpointSpec['poolFiguresPerspectiv
  * - `volume_unknown`: paired with a trusted quote token, but its 24h volume cannot be read, so it is
  *   not known to be active. Not counted, and exit liquidity becomes a lower bound.
  * - `inactive`: paired with a trusted quote token, but not traded in the last 24 hours. Its reserve
- *   can be stale or one-sided, so it is left out.
+ *   can be stale or one-sided, so it is left out (its trusted side is read only to tell pulled
+ *   liquidity from an idle pool: `idleCounterpartUsd`).
  * - `untrusted_pair`: the counterpart is not a trusted quote token; the pool is left out.
  * - `unknown_side`: the queried token is on neither side of the pool.
  */
@@ -63,6 +64,12 @@ export interface PoolFact {
   exit: ExitStatus;
   /** USD value of the trusted counterpart side; null unless `exit` is `counted`. */
   exitLiquidityUsd: number | null;
+  /**
+   * USD value of the trusted counterpart side of an `inactive` pool, from its composition; null for
+   * every other pool or without a composition. Never part of exit liquidity: it only tells pulled
+   * liquidity (nothing left) from an idle pool (risk/rules.ts, exitLiquidity).
+   */
+  idleCounterpartUsd: number | null;
 }
 
 /** Which side of the pool the queried token is on, from `relationships.{base,quote}_token`. */
@@ -165,6 +172,20 @@ function exitOf(
     : { exit: 'counted', exitLiquidityUsd: usd };
 }
 
+function idleCounterpartUsdOf(
+  pool: JsonApiResource<PoolAttributes>,
+  side: TokenSide,
+  counterpart: string | null,
+  activity: PoolActivity,
+  context: PoolFactContext,
+  compositionByAddress: ReadonlyMap<string, JsonApiResource<PoolAttributes>>,
+): number | null {
+  if (activity !== 'inactive' || side === 'unknown' || counterpart === null) return null;
+  if (!context.trustedQuoteMints.includes(counterpart)) return null;
+  const composition = compositionByAddress.get(pool.attributes.address);
+  return composition ? counterpartLiquidityUsd(composition, context.network, counterpart, side) : null;
+}
+
 export function buildPoolFacts(
   pools: ReadonlyArray<JsonApiResource<PoolAttributes>>,
   context: PoolFactContext,
@@ -207,6 +228,7 @@ export function buildPoolFacts(
       ),
       communitySusReports: toNumber(a.community_sus_report),
       ...exitOf(pool, side, counterpart, activity, context, compositionByAddress),
+      idleCounterpartUsd: idleCounterpartUsdOf(pool, side, counterpart, activity, context, compositionByAddress),
     };
   });
 }

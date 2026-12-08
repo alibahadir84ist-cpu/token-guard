@@ -1,9 +1,10 @@
 /**
  * Reads Solana accounts over JSON-RPC, always with the jsonParsed encoding (docs/endpoints.md):
- * - a token mint (getAccountInfo): is the address a token, and the authorities CoinGecko leaves
- *   empty. Response shape verified live on 2026-12-05 for SPL Token and Token-2022 mints:
- *   `value.owner` is the token program, `data.program` its parser name, `data.parsed.type` is
- *   "mint", and a removed authority is `null`. An account owned by the System Program is a wallet.
+ * - a token mint (getAccountInfo): is the address a token, the authorities CoinGecko leaves empty,
+ *   and its Token-2022 extensions. Response shape verified live on 2026-12-05 for SPL Token and
+ *   Token-2022 mints: `value.owner` is the token program, `data.program` its parser name,
+ *   `data.parsed.type` is "mint", and a removed authority is `null`. An account owned by the System
+ *   Program is a wallet. Extensions verified live on 2026-12-06 (docs/endpoints.md, Note 13).
  * - a wallet's token accounts (getTokenAccountsByOwner, once per token program), for the wallet scan.
  *
  * The RPC URL can carry a provider API key (for example "?api-key=..."), so it is kept in a private
@@ -54,8 +55,58 @@ export interface MintAccount {
   mintAuthority: string | null;
   /** Address that can freeze token accounts; null when the authority was removed. */
   freezeAuthority: string | null;
+  /** The mint's Token-2022 extensions; an SPL Token mint has none. */
+  extensions: MintExtensions;
   /** Slot the node answered at, when it said. */
   slot: number | null;
+}
+
+/** One fee setting of the Token-2022 `transferFeeConfig` extension. */
+export interface TransferFeeSetting {
+  /** The epoch from which this setting applies. */
+  epoch: number;
+  /** The fee in basis points: 100 is 1%, 10,000 is 100%. */
+  basisPoints: number;
+  /** The most one transfer pays, in the token's smallest unit. Not used to judge the fee. */
+  maximumFee: number;
+}
+
+/**
+ * A mint's Token-2022 extensions, as the jsonParsed encoding lists them under `info.extensions`
+ * (shapes verified live and in the Agave account decoder, 2026-12-06: docs/endpoints.md, Note 13).
+ * Only the extensions a check scores are read into fields; every other one is kept by name.
+ */
+export interface MintExtensions {
+  /** Every extension read, by its jsonParsed name, in the account's order. Empty for an SPL Token mint. */
+  names: string[];
+  /**
+   * Entries that could not be read: `unparseableExtension` (the node could not decode one, and its name
+   * is lost) or an entry of a scored extension whose fields are malformed.
+   */
+  unreadable: number;
+  /** Address that can move or burn the token from any account; null without one. */
+  permanentDelegate: string | null;
+  /** Both fee settings and the address that can change them; null without the extension. */
+  transferFee: { older: TransferFeeSetting; newer: TransferFeeSetting; authority: string | null } | null;
+  /** The program every transfer calls (null when none is set yet) and who can set it; null without the extension. */
+  transferHook: { program: string | null; authority: string | null } | null;
+  /** The token cannot be moved out of the account that holds it. */
+  nonTransferable: boolean;
+  /** The state every new token account starts in; null without the extension. */
+  defaultAccountState: 'uninitialized' | 'initialized' | 'frozen' | null;
+}
+
+/** A mint without extensions: every SPL Token mint, and a Token-2022 mint whose answer lists none. */
+export function noExtensions(): MintExtensions {
+  return {
+    names: [],
+    unreadable: 0,
+    permanentDelegate: null,
+    transferFee: null,
+    transferHook: null,
+    nonTransferable: false,
+    defaultAccountState: null,
+  };
 }
 
 /**
@@ -194,8 +245,103 @@ export function parseMintAccount(payload: unknown): MintAccount {
     program,
     mintAuthority: authorityOf(info, 'mintAuthority'),
     freezeAuthority: authorityOf(info, 'freezeAuthority'),
+    extensions: parseExtensions(info?.extensions),
     slot: typeof slot === 'number' ? slot : null,
   };
+}
+
+/** The node's name for an extension it could not decode; the extension's own name is lost. */
+const UNPARSEABLE_EXTENSION = 'unparseableExtension';
+const MAX_BASIS_POINTS = 10_000;
+
+/**
+ * Reads `info.extensions`. The node leaves the key out when a mint has none. An entry that cannot be
+ * read is counted, never skipped or guessed, and never fails the mint read: the authorities and the
+ * not-a-token answer do not depend on it.
+ */
+export function parseExtensions(value: unknown): MintExtensions {
+  const extensions = noExtensions();
+  if (value === undefined) return extensions;
+  if (!Array.isArray(value)) return { ...extensions, unreadable: 1 };
+  for (const entry of value) {
+    if (!readExtension(asRecord(entry), extensions)) extensions.unreadable++;
+  }
+  return extensions;
+}
+
+/** Reads one entry into `into`; false when it cannot be read. */
+function readExtension(entry: Record<string, unknown> | null, into: MintExtensions): boolean {
+  const name = entry?.extension;
+  if (typeof name !== 'string' || name === '' || name === UNPARSEABLE_EXTENSION) return false;
+  const state = asRecord(entry?.state);
+  switch (name) {
+    case 'permanentDelegate': {
+      const delegate = optionalAddress(state, 'delegate');
+      if (delegate === undefined) return false;
+      into.permanentDelegate = delegate;
+      break;
+    }
+    case 'transferFeeConfig': {
+      const older = feeSetting(state?.olderTransferFee);
+      const newer = feeSetting(state?.newerTransferFee);
+      const authority = optionalAddress(state, 'transferFeeConfigAuthority');
+      if (!older || !newer || authority === undefined) return false;
+      into.transferFee = { older, newer, authority };
+      break;
+    }
+    case 'transferHook': {
+      const program = optionalAddress(state, 'programId');
+      const authority = optionalAddress(state, 'authority');
+      if (program === undefined || authority === undefined) return false;
+      into.transferHook = { program, authority };
+      break;
+    }
+    // A unit variant: the node sends no `state` for it.
+    case 'nonTransferable':
+      into.nonTransferable = true;
+      break;
+    case 'defaultAccountState': {
+      const accountState = state?.accountState;
+      if (accountState !== 'uninitialized' && accountState !== 'initialized' && accountState !== 'frozen') {
+        return false;
+      }
+      into.defaultAccountState = accountState;
+      break;
+    }
+  }
+  into.names.push(name);
+  return true;
+}
+
+/** One `TransferFee` of the fee config; null when a field is missing or out of range. */
+function feeSetting(value: unknown): TransferFeeSetting | null {
+  const fee = asRecord(value);
+  const epoch = fee?.epoch;
+  const basisPoints = fee?.transferFeeBasisPoints;
+  const maximumFee = fee?.maximumFee;
+  if (
+    typeof epoch !== 'number' ||
+    !Number.isInteger(epoch) ||
+    epoch < 0 ||
+    typeof basisPoints !== 'number' ||
+    !Number.isInteger(basisPoints) ||
+    basisPoints < 0 ||
+    basisPoints > MAX_BASIS_POINTS ||
+    typeof maximumFee !== 'number' ||
+    !Number.isFinite(maximumFee) ||
+    maximumFee < 0
+  ) {
+    return null;
+  }
+  return { epoch, basisPoints, maximumFee };
+}
+
+/** An address or null as the node sends an `Option<Pubkey>`; undefined when the field is missing or malformed. */
+function optionalAddress(state: Record<string, unknown> | null, key: string): string | null | undefined {
+  if (!state || !(key in state)) return undefined;
+  const value = state[key];
+  if (value === null) return null;
+  return typeof value === 'string' && isSolanaAddress(value) ? value : undefined;
 }
 
 /**

@@ -13,7 +13,9 @@ import {
   poolSections,
   riskySections,
   snapshot,
+  token2022Account,
   tokenInfo,
+  feeConfig,
   unavailable,
 } from './fixtures';
 
@@ -268,7 +270,11 @@ describe('score, uncertainty and limited mode', () => {
   });
 
   it('never lets a missing section make a token look safer: max reaches the floors it could hide', () => {
-    const result = assess({ tokenInfo: unavailable('token-info', 'error') });
+    // Without Solana RPC to fill the authorities in.
+    const result = assess({
+      tokenInfo: unavailable('token-info', 'error'),
+      mintAccount: unavailable('solana-rpc-mint-account', 'skipped'),
+    });
     expect(findingOf(result, 'freezeAuthority').status).toBe('unknown');
     expect(result.range.max).toBeGreaterThanOrEqual(RISK_CONFIG.rules.freezeAuthority.floor?.minScore ?? 0);
   });
@@ -330,7 +336,8 @@ describe('matched threshold step (the structured copy reports word in TR/EN)', (
   });
 
   it('is set by every rule that reads a step table', () => {
-    const withStep = assess(riskySections())
+    // A 30% transfer fee: the extensions rule reads a step table only for the fee.
+    const withStep = assess({ ...riskySections(), mintAccount: token2022Account({ transferFee: feeConfig(3_000) }) })
       .findings.filter((f) => f.step !== null)
       .map((f) => f.ruleId);
     const tableRules = Object.keys(RISK_CONFIG.rules).filter(

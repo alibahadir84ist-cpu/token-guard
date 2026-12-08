@@ -26,6 +26,11 @@ export interface ReportFormatter {
   usdCompact(value: number): string;
   /** A value already in percent: 37.783 → "%37,8" / "37.8%". */
   percent(value: number): string;
+  /**
+   * A transfer fee already in percent, to the hundredth that basis points can set: 4.99 → "%4,99" /
+   * "4.99%". One decimal would show 4.99% as 5%, a fee that looks like it reached a 5% threshold.
+   */
+  fee(value: number): string;
   /** A 0..1 share: 0.378 → "%37,8" / "37.8%". */
   share(value: number): string;
   /** A 0..1 share in whole percent: 0.769 → "%77" / "77%". */
@@ -77,6 +82,7 @@ export function reportFormatter(language: ReportLanguage): ReportFormatter {
     roundingMode: 'floor',
   });
   const percent = numberFormat({ style: 'percent', maximumFractionDigits: 1 });
+  const fee = numberFormat({ style: 'percent', maximumFractionDigits: 2 });
   const wholePercent = numberFormat({ style: 'percent', maximumFractionDigits: 0 });
   const change = numberFormat({ style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' });
   const smallChange = numberFormat({ style: 'percent', maximumFractionDigits: 2, signDisplay: 'exceptZero' });
@@ -126,6 +132,7 @@ export function reportFormatter(language: ReportLanguage): ReportFormatter {
     usd,
     usdCompact,
     percent: (value) => percent.format(value / PERCENT),
+    fee: (value) => fee.format(value / PERCENT),
     share: (value) => percent.format(value),
     wholePercent: (value) => wholePercent.format(value),
     change: (value) => (Math.abs(value) < 1 ? smallChange : change).format(value / PERCENT),

@@ -49,6 +49,7 @@ describe('toTokenCheck', () => {
         poolComposition: unavailable('pools-multi'),
         topHolders: unavailable('top-holders'),
         tokenTrades: unavailable('token-trades'),
+        mintAccount: unavailable('solana-rpc-mint-account'),
       }),
     );
     expect(check.score).toBeNull();

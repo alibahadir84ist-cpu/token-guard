@@ -38,6 +38,8 @@ export type FloorReason =
   | 'LOW_EXIT_LIQUIDITY'
   | 'OPEN_MINT_AUTHORITY'
   | 'OPEN_FREEZE_AUTHORITY'
+  /** A Token-2022 permanent delegate can move or burn the token from any wallet. */
+  | 'PERMANENT_DELEGATE'
   | 'VERY_NEW_TOKEN';
 
 /** When a rule's level reaches `minLevel`, the final score is at least `minScore`. */
@@ -183,6 +185,30 @@ export interface RiskConfig {
     readonly poolAge: RuleSettings & { readonly table: StepTable; readonly ageFloors: ValueFloors };
     readonly mintAuthority: RuleSettings & { readonly openLevel: number };
     readonly freezeAuthority: RuleSettings & { readonly openLevel: number };
+    /**
+     * Token-2022 extensions on the mint account (Solana RPC). The rule's level is the highest level of
+     * the extensions found; an SPL Token mint has none.
+     */
+    readonly tokenExtensions: RuleSettings & {
+      /**
+       * A permanent delegate can move or burn the token from any wallet: its level and its floor. On a
+       * verified issuer-controlled token (`issuerControl`, as for the authorities) it has
+       * `issuerControlledLevel` and no floor; that level stays under `facts.severeLevel`, so it is a !.
+       */
+      readonly permanentDelegate: {
+        readonly level: number;
+        readonly issuerControlledLevel: number;
+        readonly floor: FixedFloor;
+      };
+      /** The transfer fee in percent: the higher of the two fee settings, so a raise already set counts. */
+      readonly transferFee: StepTable;
+      /** A transfer hook program is set: it runs on every transfer and can make a sale fail. */
+      readonly transferHookLevel: number;
+      /** The token cannot be moved out of the account that holds it. */
+      readonly nonTransferableLevel: number;
+      /** Every new token account starts frozen until the freeze authority thaws it. */
+      readonly frozenByDefaultLevel: number;
+    };
     readonly holderConcentration: RuleSettings & { readonly table: StepTable };
     readonly sellPressureTrades: RuleSettings & {
       readonly minDirectionalTrades: number;
@@ -209,7 +235,7 @@ export interface RiskConfig {
 }
 
 export const RISK_CONFIG: RiskConfig = {
-  version: '2026-12-06.1',
+  version: '2026-12-06.2',
   bands: [
     { band: 'critical', minScore: 75 },
     { band: 'high', minScore: 50 },
@@ -351,6 +377,28 @@ export const RISK_CONFIG: RiskConfig = {
       extra: false,
       openLevel: 1,
       floor: { minLevel: 1, minScore: 60, reason: 'OPEN_FREEZE_AUTHORITY' },
+    },
+    // Token-2022 extensions, read from the mint account. As heavy as an open authority: each one hands
+    // the issuer, or a program, a say over every holder's tokens. ✕ marks come from the levels
+    // (facts.severeLevel); only a permanent delegate sets a floor (the user's decision, 2026-12-06).
+    tokenExtensions: {
+      weight: 12,
+      extra: false,
+      // Regulated issuers (PYUSD) keep this power for legal compliance: a caution there, not a floor
+      // (the user's decision, 2026-12-06).
+      permanentDelegate: { level: 1, issuerControlledLevel: 0.5, floor: { minScore: 80, reason: 'PERMANENT_DELEGATE' } },
+      // A fee of 5% or more is a caution (!), 25% or more a strong sign (✕).
+      transferFee: {
+        compare: 'atLeast',
+        unit: '%',
+        steps: [
+          { threshold: 25, level: 1 },
+          { threshold: 5, level: 0.5 },
+        ],
+      },
+      transferHookLevel: 0.5,
+      nonTransferableLevel: 1,
+      frozenByDefaultLevel: 1,
     },
     // Share of total supply held by the top 10 holders, in percent.
     holderConcentration: {

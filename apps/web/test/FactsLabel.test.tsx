@@ -1,4 +1,5 @@
 import {
+  FLOOR_REASON_TEXT,
   REPORT_TEXT,
   toTokenCheck,
   type ReportLanguage,
@@ -12,6 +13,7 @@ import proRun from '../../../fixtures/demo/night-after-1333-pro.json';
 import { FactsLabel } from '../src/FactsLabel';
 import { MAIN_ROWS, OTHER_ROWS, labelRows } from '../src/facts';
 import { UI_TEXT } from '../src/i18n';
+import { TEST_DELEGATE, withClassicMint, withPermanentDelegate } from './token-extensions';
 
 /** Saved `assess --json` runs of NIGHT after its liquidity was pulled (fixtures/demo). */
 function demoAssessment(run: unknown): RiskAssessment {
@@ -22,7 +24,8 @@ function demoAssessment(run: unknown): RiskAssessment {
 
 const demoCheck = (run: unknown): TokenCheck => toTokenCheck(demoAssessment(run));
 
-const pro = demoCheck(proRun);
+// Recorded before the token extensions rule: its row is added as a classic SPL mint's.
+const pro = toTokenCheck(withClassicMint(demoAssessment(proRun)));
 const limited = demoCheck(limitedRun);
 const LANGUAGES: readonly ReportLanguage[] = ['en', 'tr'];
 
@@ -92,6 +95,42 @@ describe('FactsLabel', () => {
     }
   });
 
+  it.each(LANGUAGES)('shows the extensions of a classic SPL mint as "none", with no risk mark (%s)', (language) => {
+    const out = render(pro, language);
+    const words = REPORT_TEXT[language];
+    const name = `<span class="fact-name">${html(words.factName.tokenExtensions)}`;
+    const row = out.slice(out.indexOf(name), out.indexOf('</li>', out.indexOf(name)));
+    expect(row).toContain(`<span class="fact-value">${html(words.factValues.extensions.none)}</span>`);
+    expect(row).toContain('class="mark mark-clear"');
+    expect(row).toContain(html(words.rules.tokenExtensions.classic));
+    expect(row).toContain(html(UI_TEXT[language].meaning.tokenExtensions));
+    // The technical term in parentheses, as the other rows with one.
+    expect(row).toContain('<span lang="en">Token-2022</span>');
+  });
+
+  it.each(LANGUAGES)('opens the token extensions row to the extensions found, with the floor (%s)', (language) => {
+    const check = toTokenCheck(withPermanentDelegate(demoAssessment(proRun)));
+    const out = render(check, language);
+    const words = REPORT_TEXT[language];
+    const name = `<span class="fact-name">${html(words.factName.tokenExtensions)}`;
+    const row = out.slice(out.indexOf(name), out.indexOf('</li>', out.indexOf(name)));
+    expect(row).toContain(`<span class="fact-value">${html(words.factValues.extensions.permanentDelegate)}</span>`);
+    expect(row).toContain('class="mark mark-severe"');
+    // The floor note says it; the user's sentence is not repeated under it. The extension not scored and the source.
+    expect(row).not.toContain(
+      html(
+        language === 'tr'
+          ? "Çıkaran kişi bu token'ı herhangi bir cüzdandan alabilir ya da yakabilir."
+          : 'The issuer can take or burn this token from any wallet.',
+      ),
+    );
+    expect(row).toContain(html(words.factFloorNote(FLOOR_REASON_TEXT[language].PERMANENT_DELEGATE, '80')));
+    expect(row).toContain(html(words.rules.tokenExtensions.others('metadataPointer')));
+    expect(row).toContain('Solana RPC (mint account) (extensions)');
+    // The delegate's address is never shown as a figure.
+    expect(row).not.toContain(TEST_DELEGATE);
+  });
+
   it.each(LANGUAGES)('lists every row in its fixed order, main rows first (%s)', (language) => {
     const out = render(pro, language);
     const names = REPORT_TEXT[language].factName;
@@ -130,9 +169,11 @@ describe('FactsLabel', () => {
     const tr = render(pro, 'tr');
     expect(tr).toContain(`<span class="fact-name">Basma yetkisi${term('mint authority')}</span>`);
     expect(tr).toContain(`<span class="fact-name">Dondurma yetkisi${term('freeze authority')}</span>`);
+    expect(en).toContain(`<span class="fact-name">Token extensions${term('Token-2022')}</span>`);
+    expect(tr).toContain(`<span class="fact-name">Token uzantıları${term('Token-2022')}</span>`);
     // Rows without a separate technical term get none. styles.css hides the term on a closed row
     // (`.fact details:not([open]) .fact-term`); Vitest loads no CSS, so the browser check covers that.
-    expect(en.match(/class="fact-term"/g)).toHaveLength(2);
+    expect(en.match(/class="fact-term"/g)).toHaveLength(3);
   });
 
   it('names each mark for screen readers and never uses a check mark', () => {

@@ -10,6 +10,7 @@ import {
   SOURCE_TRACE_LABEL,
   type ReportLanguage,
 } from '../../src/report/glossary';
+import { reportFormatter } from '../../src/report/format';
 import { MAX_LISTED_RISKS, buildReport, renderReportText, type TokenReport } from '../../src/report/report';
 import { RISK_CONFIG } from '../../src/risk/config';
 import { assessToken } from '../../src/risk/engine';
@@ -62,6 +63,7 @@ const nothingKnown = () =>
     poolComposition: unavailable('pools-multi'),
     topHolders: unavailable('top-holders'),
     tokenTrades: unavailable('token-trades'),
+    mintAccount: unavailable('solana-rpc-mint-account'),
   });
 
 /** CoinGecko lists no pool for the token: nowhere to sell it. */
@@ -252,6 +254,36 @@ describe('summary: verdict', () => {
     );
     expect(buildReport(idle, language).summary.verdict).toContain(
       pick(language, 'son 24 saatte hiç işlem yok', 'no trades in the last 24 hours'),
+    );
+  });
+
+  it.each(REPORT_LANGUAGES)('says "liquidity pulled" when the idle pools were drained, and shows what is left (%s)', (language) => {
+    const pulled = assess({ ...poolSections([{ address: 'DEAD', volume: '0', exitUsd: '0.5' }]), tokenTrades: trades([]) });
+    const report = buildReport(pulled, language);
+    expect(report.summary.advice.text).toBe(REPORT_TEXT[language].summary.floorAdvice.LIQUIDITY_PULLED);
+    expect(report.summary.verdict).not.toContain(pick(language, 'son 24 saatte hiç işlem yok', 'no trades in the last 24 hours'));
+    // The summary and the row say what is left, so they agree with the floor; not "no trades" alone.
+    const left = reportFormatter(language).usd(0.5);
+    expect(report.summary.risks[0]?.text).toBe(`${REPORT_TEXT[language].summaryRules.pulledIdle(left)}.`);
+    expect(itemOf(report, 'exitLiquidity')?.fact.value).toBe(REPORT_TEXT[language].factValues.pulledIdle(left));
+    expect(itemOf(report, 'exitLiquidity')?.details).toContain(
+      REPORT_TEXT[language].rules.exitLiquidity.idleLeft(reportFormatter(language).usd(0.5)),
+    );
+  });
+
+  it.each(REPORT_LANGUAGES)('words "no trades in the last 24 hours" as a known value, never as unknown (%s)', (language) => {
+    const idle = assess({ ...poolSections([{ address: 'DEAD', volume: '0', exitUsd: '900000' }]), tokenTrades: trades([]) });
+    const report = buildReport(idle, language);
+    const words = REPORT_TEXT[language];
+    for (const ruleId of ['sellPressurePools', 'sellPressureTrades', 'volumeToLiquidity', 'priceChange24h'] as const) {
+      const item = itemOf(report, ruleId);
+      expect(item?.status).toBe('ok');
+      expect(item?.text).toBe(words.noTradesItem(words.ruleName[ruleId]));
+      expect(item?.fact.value).toBe(pick(language, 'son 24 saatte işlem yok', 'no trades in the last 24 hours'));
+    }
+    expect(report.details.unknowns.map((item) => item.ruleId)).not.toContain('volumeToLiquidity');
+    expect(itemOf(report, 'exitLiquidity')?.details).toContain(
+      words.rules.exitLiquidity.idleLeft(reportFormatter(language).usd(900_000)),
     );
   });
 
@@ -560,7 +592,11 @@ describe('details: score line', () => {
 
 describe('details: unknowns, sources and formats', () => {
   it.each(REPORT_LANGUAGES)('renders missing data as unknown, with its source (%s)', (language) => {
-    const report = buildReport(assess({ tokenInfo: tokenInfo({ mint_authority: null }) }), language);
+    // CoinGecko leaves the authority empty and there is no Solana RPC to fill it.
+    const report = buildReport(
+      assess({ tokenInfo: tokenInfo({ mint_authority: null }), mintAccount: unavailable('solana-rpc-mint-account', 'skipped') }),
+      language,
+    );
     const mint = report.details.unknowns.find((i) => i.ruleId === 'mintAuthority');
     expect(mint?.text).toBe(
       pick(
@@ -803,6 +839,26 @@ describe('label rows (ReportItem.fact) and the confidence note', () => {
     expect(report.details.confidenceNote).toBe('Share of the check that could be run: 100%.');
   });
 
+  it('words NIGHT on 8 Dec (pools no longer traded): the pull is remembered, every rule had data', () => {
+    const assessment = load('night-after-dec08-0925-pro.json');
+    expect(assessment).toMatchObject({ score: 80, band: 'critical', confidence: 1 });
+    expect(assessment.floorsApplied.map((floor) => floor.reason)).toEqual(['LIQUIDITY_PULLED', 'VERY_NEW_TOKEN']);
+    const report = buildReport(assessment, 'en');
+    const row = (ruleId: RuleId) => rowOf(report, ruleId);
+    expect(row('exitLiquidity')).toEqual({
+      name: 'Exit liquidity',
+      value: 'less than $1 left, no trades in 24 hours',
+      mark: 'severe',
+      floorNote: 'Score at least 80: liquidity pulled.',
+    });
+    expect(row('tokenExtensions')).toMatchObject({ value: 'none', mark: 'clear' });
+    for (const ruleId of ['sellPressurePools', 'volumeToLiquidity', 'priceChange24h'] as const) {
+      expect(row(ruleId)).toMatchObject({ value: 'no trades in the last 24 hours', mark: 'clear' });
+    }
+    expect(report.summary.advice.labelText).toBe("Liquidity has been pulled: if you buy, you most likely won't be able to sell.");
+    expect(report.details.confidenceNote).toBe('Share of the check that could be run: 100%.');
+  });
+
   it('shows volume and exit liquidity as two compact amounts for every token, never a bare ratio', () => {
     // Liquidity well above a dollar: the same two amounts, where the ratio alone used to stand.
     const en = rowOf(buildReport(healthy(), 'en'), 'volumeToLiquidity');
@@ -912,8 +968,8 @@ describe('label rows (ReportItem.fact) and the confidence note', () => {
     expect(partial).toBe(
       pick(
         language,
-        'Yapılabilen kontrol payı: %95. Eksik verilere göre skor şu aralıkta olabilir: 0-5.',
-        'Share of the check that could be run: 95%. Depending on the missing data, the score could be anywhere from 0 to 5.',
+        'Yapılabilen kontrol payı: %96. Eksik verilere göre skor şu aralıkta olabilir: 0-4.',
+        'Share of the check that could be run: 96%. Depending on the missing data, the score could be anywhere from 0 to 4.',
       ),
     );
   });

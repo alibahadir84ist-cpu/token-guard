@@ -44,13 +44,15 @@ type FieldError = 'empty' | 'invalid_address';
 const ADDRESS_FAILURES: ReadonlySet<CheckFailure> = new Set(['invalid_address', 'not_a_token']);
 const WALLET_FAILURES: ReadonlySet<CheckFailure> = new Set(['invalid_address', 'not_a_wallet']);
 
-/** "What we check": the label's main rows by the same names; "Selling" stands for both sell rows. */
-const CHECKED_RULES: readonly RuleId[] = [
+/** "What we check": the label's main rows by the same names and in its order; "Selling" stands for both sell rows. */
+const CHECKED_ROWS: readonly (RuleId | 'selling')[] = [
   'exitLiquidity',
   'holderConcentration',
   'poolAge',
   'mintAuthority',
   'freezeAuthority',
+  'selling',
+  'tokenExtensions',
 ];
 
 function failedFrom({ failure, retryAfterSeconds }: RequestFailure): Failed {
@@ -469,7 +471,15 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
           <h2 id={checksId}>{text.checksHeading}</h2>
           <p>{text.checksIntro}</p>
           <dl>
-            {CHECKED_RULES.map((rule) => {
+            {CHECKED_ROWS.map((rule) => {
+              if (rule === 'selling') {
+                return (
+                  <div key={rule}>
+                    <dt>{text.sellingName}</dt>
+                    <dd>{text.sellingMeaning}</dd>
+                  </div>
+                );
+              }
               const term = REPORT_TEXT[language].factTerm[rule];
               return (
                 <div key={rule}>
@@ -481,10 +491,6 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
                 </div>
               );
             })}
-            <div>
-              <dt>{text.sellingName}</dt>
-              <dd>{text.sellingMeaning}</dd>
-            </div>
           </dl>
         </section>
       </main>
