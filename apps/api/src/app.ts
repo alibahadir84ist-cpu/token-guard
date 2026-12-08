@@ -11,6 +11,7 @@ import {
   type SolanaRpcClient,
   type TokenCheck,
 } from '@token-guard/core';
+import { extname, join, relative, sep } from 'node:path';
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from 'express';
 import { CheckQueue } from './check-queue';
 import { sendError } from './errors';
@@ -60,7 +61,21 @@ export interface AppOptions {
   /** Clock of the rate limiter, for tests. */
   now?: () => number;
   logger?: Logger;
+  /**
+   * Proxies in front of the server whose X-Forwarded-For entry is trusted for the client IP (Express
+   * `trust proxy`). 0, the default, trusts none: the socket address is the client.
+   */
+  trustProxyHops?: number;
+  /**
+   * The web build (apps/web/dist) to serve from the same address, in production. Assets are cached
+   * for a year (their names carry a content hash); every other page path gets index.html. Null: API only.
+   */
+  webRoot?: string | null;
 }
+
+/** Vite puts every hashed asset here; a changed file gets a new name, so it can be cached for good. */
+const ASSETS_DIR = 'assets';
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 
 /** Builds the HTTP app. Kept apart from server.ts so tests can mount it on an ephemeral port. */
 export function createApp(options: AppOptions): Express {
@@ -79,9 +94,17 @@ export function createApp(options: AppOptions): Express {
 
   const app = express();
   app.disable('x-powered-by');
+  // Behind a proxy (Render's load balancer) the socket address is the proxy's: the rate limits key on
+  // the client IP the trusted proxy appended to X-Forwarded-For. Without one the header is ignored.
+  const trustProxyHops = options.trustProxyHops ?? 0;
+  if (trustProxyHops > 0) app.set('trust proxy', trustProxyHops);
   app.use((_req, res, next) => {
-    // Every answer is fresh data for one request: never let a browser or proxy cache it.
-    res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.set('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+  app.use('/api', (_req, res, next) => {
+    // Every API answer is fresh data for one request: never let a browser or proxy cache it.
+    res.set('Cache-Control', 'no-store');
     next();
   });
 
@@ -132,7 +155,10 @@ export function createApp(options: AppOptions): Express {
     });
   });
 
+  if (options.webRoot) serveWeb(app, options.webRoot);
+
   app.use((_req, res) => {
+    res.set('Cache-Control', 'no-store');
     sendError(res, 404, 'not_found', 'No such route.');
   });
 
@@ -177,6 +203,35 @@ export function createApp(options: AppOptions): Express {
   app.use(onError);
 
   return app;
+}
+
+/**
+ * The web page from the same address as the API, so no CORS is needed. Hashed assets are cached for a
+ * year, other files (index.html, the icon) are revalidated every time. A page path, one without a file
+ * extension outside /api (e.g. "/" or "/?t=<address>"), gets index.html; a missing file is a 404.
+ */
+function serveWeb(app: Express, webRoot: string): void {
+  const indexHtml = join(webRoot, 'index.html');
+  app.use(
+    express.static(webRoot, {
+      index: false,
+      setHeaders: (res, filePath) => {
+        const inAssets = relative(webRoot, filePath).split(sep)[0] === ASSETS_DIR;
+        res.set('Cache-Control', inAssets ? IMMUTABLE_CACHE : 'no-cache');
+      },
+    }),
+  );
+  app.use((req, res, next) => {
+    const page = (req.method === 'GET' || req.method === 'HEAD') && extname(req.path) === '';
+    if (!page || req.path === '/api' || req.path.startsWith('/api/')) {
+      next();
+      return;
+    }
+    res.set('Cache-Control', 'no-cache');
+    res.sendFile(indexHtml, (error) => {
+      if (error) next(error);
+    });
+  });
 }
 
 /** The HTTP status Express and its parsers attach to client errors (e.g. a malformed URL). */

@@ -10,6 +10,7 @@ import {
   limitedModeForced,
   loadRootEnv,
   rateLimitFromEnv,
+  solanaRpcRpsFromEnv,
 } from '../src/env';
 import { KEYLESS_RATE_LIMIT_PER_MINUTE } from '../src/coingecko/client';
 import { RISK_CONFIG } from '../src/risk/config';
@@ -101,6 +102,17 @@ describe('Solana RPC from env', () => {
     expect(rpc).toBeInstanceOf(SolanaRpcClient);
     // The URL lives in a private field: it does not show up when the client is serialized.
     expect(JSON.stringify(rpc)).not.toContain('test-not-a-real-key');
+  });
+
+  it('takes its request budget from SOLANA_RPC_RPS, or the config when it is not a whole number of at least 1', () => {
+    const url = 'https://rpc.example.invalid/?api-key=test-not-a-real-key';
+    expect(createSolanaRpcFromEnv({ SOLANA_RPC_URL: url, SOLANA_RPC_RPS: '5' })?.requestsPerSecond).toBe(5);
+    for (const value of [undefined, '', '0', '-2', '2.5', 'fast']) {
+      expect(solanaRpcRpsFromEnv({ SOLANA_RPC_RPS: value })).toBeUndefined();
+      expect(createSolanaRpcFromEnv({ SOLANA_RPC_URL: url, SOLANA_RPC_RPS: value })?.requestsPerSecond).toBe(
+        RISK_CONFIG.solanaRpc.requestsPerSecond,
+      );
+    }
   });
 
   it('refuses a malformed URL without quoting it', () => {

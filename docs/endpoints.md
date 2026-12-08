@@ -42,7 +42,7 @@ If a later page fails, the earlier pages are kept and the scan is marked "incomp
 - **Pro mode:** 5 parallel calls, up to 19 extra pool pages, 2 composition calls, 1 coin data. The scan usually stops earlier, where the active pools end (Bonk: 11 pages, JUP: 13). At most 27 calls fit the client's default limit of 30 a minute (`COINGECKO_RATE_LIMIT_PER_MIN`), so one check does not wait; checks in quick succession are queued.
 - **Keyless mode:** 3 parallel calls, 2 extra pool pages, 2 composition calls, 1 coin data. Top holders and trades are not called in this mode.
 - **A new token with few pools:** about 6 calls.
-- **Solana RPC:** 1 call per check for the mint account; a second only when the first failed with a rate limit or a network error. It does not count toward the CoinGecko budget.
+- **Solana RPC:** 1 call per check for the mint account; a second only when the first failed with a rate limit or a network error. It does not count toward the CoinGecko budget: Solana RPC has its own, `SOLANA_RPC_RPS` requests a second for the whole server (default 8, `solanaRpc` in `config.ts`, under the Helius free plan's 10), and the RPC client retries an HTTP 429 once after `Retry-After` (capped at 5 s; 1 s when the header is missing or invalid).
 
 The same request is cached for 60 s.
 

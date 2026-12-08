@@ -94,6 +94,15 @@ export interface RiskConfig {
     /** An identical request is answered from the cache for this long. */
     readonly cacheTtlSeconds: number;
   };
+  /** The Solana RPC client: one request budget for the whole server. It never changes a score. */
+  readonly solanaRpc: {
+    /** Requests per second across every check and scan, unless SOLANA_RPC_RPS is set. */
+    readonly requestsPerSecond: number;
+    /** Wait before the one retry after an HTTP 429 without a usable Retry-After. */
+    readonly retryAfterMs: number;
+    /** The longest Retry-After honoured; a longer one is cut to this. */
+    readonly maxRetryAfterMs: number;
+  };
   /** What the short report summary shows; the details always show every finding. */
   readonly summary: {
     /** Below this confidence the summary says that some data is missing. */
@@ -248,6 +257,12 @@ export const RISK_CONFIG: RiskConfig = {
     // headroom. Keyless: 30, which the client caps further to the measured public pace (4 a minute).
     rateLimitPerMinute: { pro: 400, keyless: 30 },
     cacheTtlSeconds: 60,
+  },
+  solanaRpc: {
+    // Helius's free plan allows 10 requests a second; 8 leaves headroom.
+    requestsPerSecond: 8,
+    retryAfterMs: 1_000,
+    maxRetryAfterMs: 5_000,
   },
   summary: {
     minConfidence: 0.8,

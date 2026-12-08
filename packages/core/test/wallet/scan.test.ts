@@ -53,7 +53,7 @@ function fakeRpc({ account = { owner: SYSTEM_PROGRAM_ID, data: ['', 'base64'] },
     const isSplToken = request.params[1].programId === SPL_TOKEN_PROGRAM_ID;
     return json(rpcAnswer(isSplToken ? tokenAccounts(holdings) : []));
   });
-  return { fetchMock, rpc: new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: fetchMock }) };
+  return { fetchMock, rpc: new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: fetchMock, sleep: async () => {} }) };
 }
 
 /** A CoinGecko client whose token price endpoint answers from `prices` (mint → USD). */

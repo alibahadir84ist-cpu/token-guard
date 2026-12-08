@@ -11,7 +11,11 @@
  * field and never put in an error, a log, a snapshot or a report.
  */
 import type { FetchLike } from '../coingecko/client';
+import { RateLimiter, realSleep, type Sleep } from '../coingecko/rate-limiter';
+import { RISK_CONFIG } from '../risk/config';
 import { isSolanaAddress } from './address';
+
+const MS_PER_SECOND = 1_000;
 
 /** SPL Token program; the RPC's jsonParsed parser for it is named "spl-token". */
 export const SPL_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -150,12 +154,20 @@ export interface SolanaRpcOptions {
   url: string;
   fetch?: FetchLike;
   timeoutMs?: number;
+  /** Default: the risk config's `solanaRpc.requestsPerSecond`. */
+  requestsPerSecond?: number | undefined;
+  now?: () => number;
+  sleep?: Sleep;
 }
 
 export class SolanaRpcClient {
+  /** Requests per second this client sends at most, for every check and scan it serves together. */
+  readonly requestsPerSecond: number;
   readonly #url: string;
   readonly #fetch: FetchLike;
   readonly #timeoutMs: number;
+  readonly #limiter: RateLimiter;
+  readonly #sleep: Sleep;
 
   constructor(options: SolanaRpcOptions) {
     const url = options.url.trim();
@@ -163,6 +175,15 @@ export class SolanaRpcClient {
     this.#url = url;
     this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.#timeoutMs = options.timeoutMs ?? SOLANA_RPC_TIMEOUT_MS;
+    this.#sleep = options.sleep ?? realSleep;
+    this.requestsPerSecond = options.requestsPerSecond ?? RISK_CONFIG.solanaRpc.requestsPerSecond;
+    // One limiter per client: the server builds one client, so the budget holds across all requests.
+    this.#limiter = new RateLimiter({
+      maxPerWindow: this.requestsPerSecond,
+      windowMs: MS_PER_SECOND,
+      sleep: this.#sleep,
+      ...(options.now ? { now: options.now } : {}),
+    });
   }
 
   /** Reads a token mint account. Throws SolanaRpcError for anything but an SPL Token or Token-2022 mint. */
@@ -192,24 +213,31 @@ export class SolanaRpcClient {
     return answers.flat();
   }
 
-  /** One JSON-RPC call; the answer's JSON, or SolanaRpcError. No error ever quotes the URL. */
+  /**
+   * One JSON-RPC call; the answer's JSON, or SolanaRpcError. No error ever quotes the URL. Every
+   * attempt waits for the rate limiter; an HTTP 429 is retried once, after Retry-After (capped) or
+   * a short default wait.
+   */
   async #call(method: string, params: unknown[]): Promise<unknown> {
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
     let response: Response;
-    try {
-      response = await this.#fetch(this.#url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body,
-        signal: AbortSignal.timeout(this.#timeoutMs),
-      });
-    } catch (error) {
-      // A network error can quote the URL, and with it a provider key: only its type is kept.
-      const type = error instanceof Error ? error.name : 'unknown error';
-      throw new SolanaRpcError('error', `Solana RPC request failed (${type})`);
-    }
-    if (response.status === HTTP_TOO_MANY_REQUESTS) {
-      throw new SolanaRpcError('rate_limited', 'Solana RPC rate limit reached (HTTP 429)');
+    for (let attempt = 0; ; attempt++) {
+      await this.#limiter.acquire();
+      try {
+        response = await this.#fetch(this.#url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+          signal: AbortSignal.timeout(this.#timeoutMs),
+        });
+      } catch (error) {
+        // A network error can quote the URL, and with it a provider key: only its type is kept.
+        const type = error instanceof Error ? error.name : 'unknown error';
+        throw new SolanaRpcError('error', `Solana RPC request failed (${type})`);
+      }
+      if (response.status !== HTTP_TOO_MANY_REQUESTS) break;
+      if (attempt > 0) throw new SolanaRpcError('rate_limited', 'Solana RPC rate limit reached (HTTP 429)');
+      await this.#sleep(retryAfterMs(response.headers.get('retry-after')));
     }
     if (!response.ok) throw new SolanaRpcError('error', `Solana RPC answered HTTP ${response.status}`);
     try {
@@ -218,6 +246,14 @@ export class SolanaRpcClient {
       throw new SolanaRpcError('error', 'Solana RPC answered with something that is not JSON');
     }
   }
+}
+
+/** Wait before retrying a 429: Retry-After in seconds when usable (capped), otherwise the config default. */
+function retryAfterMs(header: string | null): number {
+  const { retryAfterMs: fallback, maxRetryAfterMs } = RISK_CONFIG.solanaRpc;
+  const seconds = header === null ? Number.NaN : Number(header);
+  if (!Number.isFinite(seconds) || seconds <= 0) return fallback;
+  return Math.min(seconds * MS_PER_SECOND, maxRetryAfterMs);
 }
 
 /** Reads a getAccountInfo (jsonParsed) answer; only an SPL Token or Token-2022 mint is accepted. */

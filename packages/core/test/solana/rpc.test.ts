@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FetchLike } from '../../src/coingecko/client';
+import { RISK_CONFIG } from '../../src/risk/config';
 import {
   SPL_TOKEN_PROGRAM_ID,
   SolanaRpcClient,
@@ -57,7 +58,9 @@ function mintAnswer(
 
 function rpcWith(body: unknown, status = 200) {
   const fetchMock = vi.fn<FetchLike>(async () => new Response(JSON.stringify(body), { status }));
-  return { fetchMock, rpc: new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: fetchMock }) };
+  // No real waiting: a 429 is retried once after a pause.
+  const sleep = vi.fn(async () => undefined);
+  return { fetchMock, rpc: new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: fetchMock, sleep }) };
 }
 
 async function failureOf(promise: Promise<unknown>): Promise<SolanaRpcError> {
@@ -113,7 +116,7 @@ describe('SolanaRpcClient.getMintAccount', () => {
     });
   });
 
-  it('maps HTTP 429 to rate_limited and other HTTP errors to error', async () => {
+  it('maps HTTP 429 (twice: it is retried once) to rate_limited and other HTTP errors to error', async () => {
     expect((await failureOf(rpcWith({}, 429).rpc.getMintAccount(MINT))).kind).toBe('rate_limited');
     expect((await failureOf(rpcWith({}, 503).rpc.getMintAccount(MINT))).kind).toBe('error');
   });
@@ -355,5 +358,76 @@ describe('parseMintAccount: Token-2022 extensions (jsonParsed info.extensions)',
     );
     expect(account).toMatchObject({ program: 'spl-token-2022', mintAuthority: HOLDER, freezeAuthority: null });
     expect(account.extensions.unreadable).toBe(1);
+  });
+});
+
+describe('SolanaRpcClient: one request budget and one retry after HTTP 429', () => {
+  /** A client on a fake clock: sleeping moves the clock, and every wait is recorded. */
+  function pacedRpc(answers: Array<() => Response>, requestsPerSecond?: number) {
+    let now = 0;
+    const waits: number[] = [];
+    const sleep = vi.fn(async (ms: number) => {
+      waits.push(ms);
+      now += ms;
+    });
+    let call = 0;
+    const fetchMock = vi.fn<FetchLike>(async () => {
+      const answer = answers[Math.min(call, answers.length - 1)];
+      call += 1;
+      if (!answer) throw new Error('no answer');
+      return answer();
+    });
+    const rpc = new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: fetchMock, now: () => now, sleep, requestsPerSecond });
+    return { rpc, fetchMock, waits };
+  }
+  const mintOk = () => new Response(JSON.stringify(mintAnswer()));
+  const tooMany = (retryAfter?: string) =>
+    () => new Response('{}', { status: 429, headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter } });
+
+  it('defaults to 8 requests a second (config), under the 10 of a free Helius plan', () => {
+    expect(RISK_CONFIG.solanaRpc.requestsPerSecond).toBe(8);
+    expect(pacedRpc([mintOk]).rpc.requestsPerSecond).toBe(8);
+  });
+
+  it('sends at most its budget in a second: the 9th request waits for the window to pass', async () => {
+    const { rpc, fetchMock, waits } = pacedRpc([mintOk]);
+    await Promise.all(Array.from({ length: 9 }, () => rpc.getMintAccount(MINT)));
+    expect(fetchMock).toHaveBeenCalledTimes(9);
+    expect(waits).toEqual([1_000]);
+  });
+
+  it('shares the budget between mint reads and token account reads', async () => {
+    const accounts = () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: [] } }));
+    const { rpc, waits } = pacedRpc([accounts], 2);
+    // Two calls for the wallet (one per token program), then the mint read waits.
+    await rpc.getTokenAccounts(HOLDER);
+    await failureOf(rpc.getMintAccount(MINT));
+    expect(waits).toEqual([1_000]);
+  });
+
+  it('retries an HTTP 429 once, after its Retry-After, and returns the answer', async () => {
+    const { rpc, fetchMock, waits } = pacedRpc([tooMany('2'), mintOk]);
+    await expect(rpc.getMintAccount(MINT)).resolves.toMatchObject({ program: 'spl-token' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(waits).toEqual([2_000]);
+  });
+
+  it.each([
+    ['missing', undefined, RISK_CONFIG.solanaRpc.retryAfterMs],
+    ['zero', '0', RISK_CONFIG.solanaRpc.retryAfterMs],
+    ['not a number', 'soon', RISK_CONFIG.solanaRpc.retryAfterMs],
+    ['too long', '120', RISK_CONFIG.solanaRpc.maxRetryAfterMs],
+  ])('waits a short, bounded time when Retry-After is %s', async (_case, header, expected) => {
+    const { rpc, waits } = pacedRpc([tooMany(header), mintOk]);
+    await rpc.getMintAccount(MINT);
+    expect(waits).toEqual([expected]);
+  });
+
+  it('gives up with rate_limited after the second 429, without quoting the URL', async () => {
+    const { rpc, fetchMock } = pacedRpc([tooMany('1'), tooMany('1')]);
+    const error = await failureOf(rpc.getMintAccount(MINT));
+    expect(error.kind).toBe('rate_limited');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(error.message).not.toContain('test-not-a-real-key');
   });
 });

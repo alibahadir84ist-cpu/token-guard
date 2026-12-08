@@ -4,6 +4,12 @@ A security assistant for Solana tokens. You enter a token address. The app compu
 
 > This is a security tool, not investment advice. Data provided by [CoinGecko](https://www.coingecko.com).
 
+## Live demo
+
+**Link: coming soon** (placeholder until the service is deployed on Render).
+
+It runs on a free hosting plan that sleeps after 15 minutes without visitors, so the first visit after a quiet spell can take about a minute to open. After that, a check takes a few seconds.
+
 ## Features
 
 - **English and Turkish reports.** Every check produces the same report in both languages, written for people new to crypto: a one-sentence verdict, the top 3 risks with their figures, and a "What should you do?" line. The full details view shows where every line comes from.
@@ -43,9 +49,9 @@ A security assistant for Solana tokens. You enter a token address. The app compu
 
 ## Status
 
-The risk engine, the two-layer (summary + details) English/Turkish report, the API, the web page, the wallet scan and the Token-2022 extension check are ready. Every report text comes from templates; there is no LLM layer.
+The risk engine, the two-layer (summary + details) English/Turkish report, the API, the web page, the wallet scan and the Token-2022 extension check are ready, with a production build and a Render blueprint. Every report text comes from templates; there is no LLM layer.
 
-## Running
+## Run locally
 
 Requires Node ≥ 22.
 
@@ -66,6 +72,19 @@ npm run dev -w @token-guard/api   # API on http://localhost:8787; reads .env, th
 npm run dev -w @token-guard/web   # open http://localhost:5173; /api requests go to the API
 ```
 
+Production build (one server for the page and the API, as on the live demo):
+
+```bash
+npm run build   # type-checks core, bundles the API into apps/api/dist, builds the page into apps/web/dist
+npm start       # open http://localhost:8787 (PORT, then API_PORT from .env)
+```
+
+In production the API serves the built page from the same address: every path outside `/api` gets the page, the hashed files under `/assets` are cached for a year, and the page itself is checked again on every visit. There is no CORS: the page and the API share one origin.
+
+### Deploying on Render
+
+[render.yaml](render.yaml) is a Render Blueprint for one free web service in Frankfurt: `npm ci --include=dev && npm run build`, then `npm start`, with `/api/health` as the health check (it answers at once and calls nothing outside) and Node pinned with `NODE_VERSION`. `COINGECKO_API_KEY` and `SOLANA_RPC_URL` are `sync: false`: Render asks for their values in its dashboard, and they never enter the repo. Render sets `PORT` itself.
+
 It also runs without a key. In that case **limited mode** kicks in, and every output says so clearly. Limited mode is slow, about 45 seconds a check, because the keyless public API allows only about 4 calls a minute per IP, so the client spaces its calls 15 seconds apart. To try limited mode while a key is in `.env`, start the API with `FORCE_LIMITED_MODE=1` (for example `FORCE_LIMITED_MODE=1 npm run dev -w @token-guard/api` in bash).
 
 `SOLANA_RPC_URL` is optional for token checks, but recommended, and needed for wallet scans (see [How Solana is used](#how-solana-is-used)). Without it, the token extensions stay "unknown" (which lifts the top of every score range to 80), so does a mint or freeze authority that CoinGecko leaves empty, and the scan answers `scan_unavailable`. Provider URLs can contain a key, so this value is treated as a secret too.
@@ -76,7 +95,8 @@ It also runs without a key. In that case **limited mode** kicks in, and every ou
 - `GET /api/check/<address>`: the score, band, confidence and range, and the report in English and Turkish.
 - `POST /api/scan` with `{ "address": "<wallet address>" }`: a `text/event-stream`, so results arrive while the scan runs. It sends `start` (the tokens it will check, how many the wallet holds and how many are left out), then a `result` (a check, as above) or a `failure` for each token as its check ends, then `done`. A queue on the server runs up to 4 checks at once with a key (1 without), shares a check between scans that ask for the same token and keeps it for 5 minutes; every CoinGecko call still goes through the same budget. Tokens still waiting are dropped when the browser goes away.
 - Errors: `{ "error": { "code", "message" } }` with the codes `invalid_address` (400), `not_a_token` (422: the address holds no token mint; with `"looksLikeWallet": true` when it is a wallet, which the page offers to scan), `not_a_wallet` (422: a scan was asked for a token mint), `scan_unavailable` (503: no `SOLANA_RPC_URL`), `wallet_unreadable` (502: Solana RPC did not give the token accounts), `rate_limited` (429, `Retry-After`), `not_found` (404), `bad_request` (400) and `internal_error` (500).
-- Each client IP can start `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, counted apart, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans a minute (default 1). Upstream, the server makes at most `COINGECKO_RATE_LIMIT_PER_MIN` CoinGecko calls a minute (default 400 with a key, from the config).
+- Each client IP can start `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, counted apart, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans a minute (default 1). Behind a reverse proxy the client IP is read from `X-Forwarded-For`, trusting `TRUST_PROXY_HOPS` proxies (1 in production, for Render's; 0 in development, where the header is ignored).
+- Upstream, the server makes at most `COINGECKO_RATE_LIMIT_PER_MIN` CoinGecko calls a minute (default 400 with a key, from the config) and `SOLANA_RPC_RPS` Solana RPC requests a second (default 8, under the Helius free plan's 10); an HTTP 429 from Solana RPC is retried once after a short wait.
 
 ## How Solana is used
 

@@ -15,7 +15,9 @@
     "check": "npm run lint && npm run typecheck && npm test",
     "fetch:raw": "npm run fetch:raw -w @token-guard/core --",
     "assess": "npm run assess -w @token-guard/core --",
-    "report": "npm run report -w @token-guard/core --"
+    "report": "npm run report -w @token-guard/core --",
+    "build": "npm run build -w @token-guard/core && npm run build -w @token-guard/api && npm run build -w @token-guard/web",
+    "start": "node apps/api/dist/server.js"
   },
   "engines": {
     "node": ">=22"

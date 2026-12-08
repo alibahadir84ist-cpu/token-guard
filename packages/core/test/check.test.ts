@@ -101,13 +101,15 @@ describe('checkToken', () => {
   it('goes on with the check when the RPC fails for another reason, never calling the token "not a token"', async () => {
     const rpcFetch = vi.fn<FetchLike>(async () => new Response('busy', { status: 429 }));
     const client = new CoinGeckoClient({ apiKey: FAKE_KEY, fetch: coinGeckoFetch() });
-    const solanaRpc = new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: rpcFetch });
+    const sleep = vi.fn(async () => {});
+    const solanaRpc = new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: rpcFetch, sleep });
 
     const check = await checkToken(client, MINT, { solanaRpc, now: NOW });
 
     expect(check.name).toBe('Test');
-    // The snapshot tried the account once more, because CoinGecko left the authorities empty.
-    expect(rpcFetch).toHaveBeenCalledTimes(2);
+    // Each read is retried once after the 429; the snapshot read the account once more, because
+    // CoinGecko left the authorities empty: 2 reads, 2 requests each.
+    expect(rpcFetch).toHaveBeenCalledTimes(4);
     const items = check.reports.en.details.unknowns.map((item) => item.ruleId);
     expect(items).toEqual(expect.arrayContaining(['mintAuthority', 'freezeAuthority']));
   });

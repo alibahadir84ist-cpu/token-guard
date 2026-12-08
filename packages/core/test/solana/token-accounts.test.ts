@@ -96,7 +96,7 @@ describe('SolanaRpcClient.getTokenAccounts', () => {
       vi.fn<FetchLike>(async () => new Response('nope', { status: 429 })),
       vi.fn<FetchLike>(async () => new Response('{"jsonrpc":"2.0","id":1,"error":{"code":-32602}}')),
     ]) {
-      const rpc = new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: fetchMock });
+      const rpc = new SolanaRpcClient({ url: FAKE_RPC_URL, fetch: fetchMock, sleep: async () => {} });
       const error: unknown = await rpc.getTokenAccounts(WALLET).catch((reason: unknown) => reason);
       expect(error).toBeInstanceOf(SolanaRpcError);
       expect(String(error)).not.toContain('example.invalid');

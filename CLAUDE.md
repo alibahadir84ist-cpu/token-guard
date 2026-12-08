@@ -29,6 +29,7 @@ token-guard/
 ├─ eslint.config.js             # ESLint 10 flat config (+ react-hooks for apps/web)
 ├─ vitest.config.ts             # Vitest 5 projects: packages/*, apps/*
 ├─ .env.example                 # fake placeholder values only
+├─ render.yaml                  # Render Blueprint: one free web service (build, start, health check, Node pin; keys "sync: false")
 ├─ fixtures/demo/               # saved `assess --json` runs for demos and tests (NIGHT before/after the pull)
 ├─ packages/core/
 │  ├─ src/coingecko/            # client (cache, rate limit, onchain + core roots), endpoints, snapshot (pool scan), numbers, raw types
@@ -54,8 +55,9 @@ token-guard/
 │  ├─ scripts/assess.ts         # runs the risk engine on tokens, prints findings + comparison table
 │  ├─ scripts/report.ts         # prints TR/EN reports, live or from saved `assess --json` output
 │  └─ test/                     # test/risk/pitfalls.test.ts = one block per known data pitfall; test/report/, test/solana/, test/wallet/
-├─ apps/api/                    # Express: src/app.ts (routes, tokenChecker), rate-limit.ts, settings.ts, errors.ts, server.ts,
-│                               #   check-queue.ts (shared check queue and cache), scan.ts (POST /api/scan event stream); test/
+├─ apps/api/                    # Express: src/app.ts (routes, tokenChecker, the web build in production), rate-limit.ts, settings.ts, errors.ts, server.ts,
+│                               #   check-queue.ts (shared check queue and cache), scan.ts (POST /api/scan event stream);
+│                               #   vite.server.config.ts (the production bundle dist/server.js, core inlined); test/ (production.test.ts: serving, proxy, CORS, health)
 └─ apps/web/                    # Vite + React: src/App.tsx (page, states, ?t= links), FactsLabel.tsx (the label), LabelStates.tsx (loading frame, notices),
                                 #   RiskMark.tsx, facts.ts (row order, marks, UTC time), share.ts (?t=, short address), example.ts (recorded NIGHT),
                                 #   api.ts, i18n.ts (page wording EN/TR), styles.css, LabelStrip.tsx (the wallet strip),
@@ -74,9 +76,11 @@ token-guard/
 | `npm run assess -- <address...> [--json] [--max-pages=N]` | Runs the risk engine: findings, sources, thresholds, comparison table |
 | `npm run report -- <address...> [--lang=tr] [--details]` | Prints the summary of the Turkish and English reports; `--details` prints the full report (`--lang` for one language) |
 | `npm run report -- --from=<file.json>` | Prints the report from a saved `assess --json` output without calling the API (e.g. `fixtures/demo/`) |
-| `npm run dev -w @token-guard/api` | Starts the API on port 8787 and restarts it on changes (`npm start -w @token-guard/api` without watching) |
+| `npm run dev -w @token-guard/api` | Starts the API on port 8787 and restarts it on changes (`npm run start:dev -w @token-guard/api` without watching) |
 | `npm run dev -w @token-guard/web` | Starts the web app on http://localhost:5173 (proxies `/api` requests to 8787) |
 | `npm run build -w @token-guard/web` | Builds the web app into `apps/web/dist/` (ignored by git) |
+| `npm run build` | Production build: type-checks core, bundles the API into `apps/api/dist/server.js`, builds the web app (both ignored by git) |
+| `npm start` | Starts the production server: the web page and the API from one address, on `PORT` (else `API_PORT`, else 8787) |
 
 ## Rules (mandatory)
 
@@ -197,8 +201,10 @@ token-guard/
   - `rate_limited` (429, with `Retry-After`);
   - `not_found` (404) and `bad_request` (400, e.g. a malformed URL);
   - `internal_error` (500): the client gets no details; the server logs the error.
-- Rate limit: a fixed window per client IP, `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, apart from them, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans (default 1); `/api/health` is not limited. The CoinGecko client still paces the upstream calls on its own (`COINGECKO_RATE_LIMIT_PER_MIN`). Express trusts no proxy, so behind a reverse proxy every client would share one IP: a deployment must set this up first.
-- The server wires Solana RPC (`SOLANA_RPC_URL`) into every check and every scan, and says at startup when it is missing (wallet scans are then unavailable). It logs one line per check (address, score, band, time) and never an env value. Every answer has `Cache-Control: no-store`.
+- Rate limit: a fixed window per client IP, `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, apart from them, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans (default 1); `/api/health` is not limited. The CoinGecko client still paces the upstream calls on its own (`COINGECKO_RATE_LIMIT_PER_MIN`). The client IP comes from `X-Forwarded-For` through `TRUST_PROXY_HOPS` trusted proxies (`app.set('trust proxy', n)`): 1 in production (Render's proxy), 0 in development, where the header is ignored so a client cannot pick its own IP (tested in `apps/api/test/production.test.ts`).
+- Solana RPC has one request budget per server (`solanaRpc` in `config.ts`): `SOLANA_RPC_RPS` requests a second (default 8, under the Helius free plan's 10), shared by checks and scans. An HTTP 429 is retried once after `Retry-After` (capped at `maxRetryAfterMs`; `retryAfterMs` when the header is missing or invalid); a second 429 is `rate_limited`. The URL never reaches the error.
+- The server wires Solana RPC (`SOLANA_RPC_URL`) into every check and every scan, and says at startup when it is missing (wallet scans are then unavailable). It logs one line per check (address, score, band, time) and never an env value; the startup lines name modes and numbers only. Every API answer has `Cache-Control: no-store`.
+- **Production** (`npm run build && npm start`; the build defines `__TOKEN_GUARD_PRODUCTION__`, NODE_ENV is not used): the server also serves `apps/web/dist` from the same address. A GET or HEAD for a path outside `/api` with no file extension gets `index.html` (`no-cache`); files under `/assets` (hashed) get `public, max-age=31536000, immutable`; a missing file and every unknown `/api` path are JSON 404s. No CORS headers at all: the page and the API share one origin. `/api/health` answers at once without calling anything outside (the host's health check). The server exits at startup when the web build is missing.
 - `apps/web` imports only `@token-guard/core/browser`. `packages/core/test/browser.test.ts` checks that its runtime imports reach no Node module, no `env.ts` and no CoinGecko or RPC client.
 - The page's own wording (form, status lines, errors, the empty box) lives in `apps/web/src/i18n.ts`, with the start language (`preferredLanguage`: saved choice, then `navigator.language`) and `rememberLanguage` (localStorage, in try/catch). Turkish speaks as "sen", and no text says "safe" (tested). `index.html` has `translate="no"` and `<meta name="google" content="notranslate">`, so a browser does not machine-translate the page over its own TR/EN switch. The report's wording comes from the API. The shared disclaimer is `DISCLAIMER_TEXT` in `glossary.ts`.
 - The label (`FactsLabel.tsx`) shows, top to bottom: the token line and the short address with copy buttons, the verdict (band colour, mark and score), the advice, the data-gap and limited-mode lines, then one row per finding in a fixed order (`facts.ts`: eight main rows, then "Other signals"), the legend of the marks it uses, and its foot (data time in UTC, attribution, disclaimer). A row opens to what it means, its statement and its source, rule and threshold. The confidence note sits under the label. The page shows the attribution and the disclaimer at its foot only while no label or wallet strip is shown. Colour means risk only (red, amber always under black, blue for low); no green, no ✓, no grey text.
@@ -299,4 +305,12 @@ token-guard/
   - NIGHT re-recorded (8 Dec, 09:25 UTC: 80, "liquidity pulled", extensions "none", 100%) as the first-visit example; README screenshots retaken with their capture dates.
 
   Committed as "Token-2022 extension checks". *Approved (2026-12-08)*, with: unknown idle leftovers keep 60 but lift the top of the range to 80; the shorter summary sentence "Money left in the pools you could sell into: less than $1. No trades in the last 24 hours." / "Satabileceğin havuzlarda kalan para: 1 dolardan az. Son 24 saatte hiç işlem olmamış."
+- [ ] **Phase 7:** production build and Render blueprint (the user's spec, 2026-12-08).
+  - API: the web build from the same address (fallback to `index.html` outside `/api`, a year's cache for `/assets`), `PORT` first, `trust proxy` 1 in production, no CORS, a health check that calls nothing outside;
+  - core: a Solana RPC request budget (`SOLANA_RPC_RPS`, default 8) and one retry on HTTP 429;
+  - root `npm run build` (core typecheck, API bundle with Vite, web) and `npm start`; `render.yaml` (free, Frankfurt, Node 26.13.1, keys `sync: false`);
+  - README "Live demo" (link to come) and "Run locally";
+  - tried locally with `npm run build && npm start` in the browser: the NIGHT example and a live NIGHT check, Bonk, and the public 30-token wallet (25 / 25 checked, streamed).
+
+  *Waiting for the user's approval.*
 - Out of scope: the LLM layer (the user's decision, 2026-12-06).

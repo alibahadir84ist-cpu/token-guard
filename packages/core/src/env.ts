@@ -70,14 +70,25 @@ export function keylessReason(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /**
- * Builds the Solana RPC client from SOLANA_RPC_URL, or null when it is not set. The URL can hold a
- * provider key, so it is never printed, not even when it is malformed.
+ * SOLANA_RPC_RPS when it holds a whole number of at least 1. Otherwise undefined, and the risk
+ * config's `solanaRpc.requestsPerSecond` applies.
+ */
+export function solanaRpcRpsFromEnv(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const value = env.SOLANA_RPC_RPS?.trim();
+  const rate = value ? Number(value) : Number.NaN;
+  return Number.isInteger(rate) && rate >= 1 ? rate : undefined;
+}
+
+/**
+ * Builds the Solana RPC client from SOLANA_RPC_URL, or null when it is not set, with the request
+ * budget from SOLANA_RPC_RPS or the config. The URL can hold a provider key, so it is never printed,
+ * not even when it is malformed.
  */
 export function createSolanaRpcFromEnv(env: NodeJS.ProcessEnv = process.env): SolanaRpcClient | null {
   const url = env.SOLANA_RPC_URL?.trim();
   if (!url) return null;
   try {
-    return new SolanaRpcClient({ url });
+    return new SolanaRpcClient({ url, requestsPerSecond: solanaRpcRpsFromEnv(env) });
   } catch {
     throw new TypeError('SOLANA_RPC_URL must be an http(s) URL.');
   }
