@@ -525,11 +525,32 @@ describe('pitfall: liquidity pulled, then trading stopped -> the trusted side le
   it.each([
     ['the scan stopped before the end of the pool list', { scan: 'active_pools_ended' as const }],
     ['the composition of the idle pools could not be read', { composition: unavailable<never>('pools-multi', 'rate_limited') }],
-  ])('keeps "no trades" (60), never a made-up pull, when the leftovers are not known: %s', (_case, options) => {
+  ])('keeps "no trades" (60) for the score, but lifts the top of the range to 80, when the leftovers are not known: %s', (_case, options) => {
     const result = assess(poolSections([{ address: 'DRAINED_SOL', volume: '0', exitUsd: '0.5' }], options));
-    expect(findingOf(result, 'exitLiquidity').measured).toMatchObject({ idleExitLiquidityUsd: null });
+    const exit = findingOf(result, 'exitLiquidity');
+    expect(exit.measured).toMatchObject({ idleExitLiquidityUsd: null });
     expect(reasons(result)).toContain('NO_ACTIVE_EXIT');
     expect(reasons(result)).not.toContain('LIQUIDITY_PULLED');
+    // What was not read could be empty: "liquidity pulled" if the unknowns turn out worst.
+    expect(exit.possibleFloor).toEqual({ minScore: 80, reason: 'LIQUIDITY_PULLED' });
+    expect(result.score).toBeLessThan(80);
+    expect(result.range.max).toBeGreaterThanOrEqual(80);
+  });
+
+  it('does not lift the top of the range when what could be read already holds real liquidity', () => {
+    const result = assess(
+      poolSections([{ address: 'FULL_SOL', volume: '0', exitUsd: '250000' }], { scan: 'active_pools_ended' }),
+    );
+    const exit = findingOf(result, 'exitLiquidity');
+    expect(exit.measured).toMatchObject({ idleExitLiquidityUsd: null });
+    expect(exit.possibleFloor).toBeUndefined();
+    expect(result.range.max).toBeLessThan(80);
+  });
+
+  it('sets no possible floor once the leftovers are known', () => {
+    expect(findingOf(assess(drainedAndIdle()), 'exitLiquidity').possibleFloor).toBeUndefined();
+    const full = assess(poolSections([{ address: 'FULL_SOL', volume: '0', exitUsd: '250000' }]));
+    expect(findingOf(full, 'exitLiquidity').possibleFloor).toBeUndefined();
   });
 
   it('counts "no trades in the last 24 hours" as known data: the share of the check is not lowered', () => {

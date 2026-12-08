@@ -88,6 +88,11 @@ export interface Finding {
    * configured (an unknown rule's floor lifts the top of the range).
    */
   floor: { minScore: number; triggered: boolean; reason: FloorReason } | null;
+  /**
+   * A stronger floor a known finding could still reach with the data it lacks (e.g. pulled liquidity
+   * in idle pools that could not all be read). It never changes the score; it lifts the top of the range.
+   */
+  possibleFloor?: { minScore: number; reason: FloorReason };
   sources: SourceRef[];
   notes: Note[];
   unknownReason?: UnknownReason;

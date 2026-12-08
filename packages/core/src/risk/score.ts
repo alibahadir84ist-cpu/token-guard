@@ -3,7 +3,8 @@
  *
  * - score: weighted average of the rules that had data (Σ weight·level / Σ known weight × 100).
  * - range: min treats every unknown rule as no risk, max as maximum risk (level 1); a floor of an
- *   unknown rule also lifts max, because the missing data could have triggered it.
+ *   unknown rule also lifts max, because the missing data could have triggered it, and so does the
+ *   possible floor of a known rule whose data is partly missing (`Finding.possibleFloor`).
  * - confidence: share of the total weight that had data.
  * - floors: a triggered floor lifts score, min and max to at least its minScore.
  */
@@ -38,6 +39,7 @@ export function computeScore(findings: readonly Finding[], config: RiskConfig): 
   const possibleFloor = Math.max(
     0,
     ...findings.filter((f) => f.level === null && f.floor).map((f) => f.floor?.minScore ?? 0),
+    ...findings.map((f) => f.possibleFloor?.minScore ?? 0),
   );
 
   if (totalWeight <= 0) {

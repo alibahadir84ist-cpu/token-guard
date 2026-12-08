@@ -75,6 +75,8 @@ interface Outcome {
   floor?: Finding['floor'];
   /** Overrides the configured weight (e.g. trades that only support another source). */
   weight?: number;
+  /** A stronger floor the missing part of the data could still trigger (lifts the top of the range). */
+  possibleFloor?: Finding['possibleFloor'];
 }
 
 function finding(ruleId: RuleId, settings: RuleSettings, outcome: Outcome): Finding {
@@ -104,6 +106,7 @@ function finding(ruleId: RuleId, settings: RuleSettings, outcome: Outcome): Find
     sources: outcome.sources ?? [],
     notes: outcome.notes ?? [],
     ...(outcome.unknownReason ? { unknownReason: outcome.unknownReason } : {}),
+    ...(outcome.possibleFloor ? { possibleFloor: outcome.possibleFloor } : {}),
   };
 }
 
@@ -284,18 +287,23 @@ function exitLiquidity(ctx: RuleContext): Finding {
   const total = exitLiquidityUsd(counted);
   const { level, threshold, step } = levelFrom(total, settings.table);
   let floor = valueFloor(total, settings.exitFloors);
+  let possibleFloor: Finding['possibleFloor'];
   // Nothing was pulled when there never was a trusted pair: the floor for a missing exit. When no
   // trusted pair was traded in the last 24 hours, what is left in those pools decides: almost nothing
   // means the liquidity was pulled (the stronger floor, ahead of "no trades"), real liquidity means the
-  // pools are only idle. Unknown leftovers keep "no trades" (the user's decision, 2026-12-08).
+  // pools are only idle. Unknown leftovers keep "no trades" for the score, but the part not read could
+  // be empty, so the pull floor lifts the top of the range (the user's decisions, 2026-12-08).
   if (floor?.triggered && trusted.length === 0) {
     floor = { ...missingExit.noTrustedPair, triggered: true };
   } else if (floor?.triggered && paired.length === 0) {
-    const pulled = idleUsd === null ? null : valueFloor(idleUsd, settings.exitFloors);
-    floor =
-      pulled?.triggered && pulled.minScore > missingExit.noActivePair.minScore
-        ? pulled
-        : { ...missingExit.noActivePair, triggered: true };
+    const stronger = (candidate: Finding['floor']) =>
+      candidate?.triggered === true && candidate.minScore > missingExit.noActivePair.minScore ? candidate : null;
+    const pulled = idleUsd === null ? null : stronger(valueFloor(idleUsd, settings.exitFloors));
+    floor = pulled ?? { ...missingExit.noActivePair, triggered: true };
+    // What could be read is a lower bound of what is left: already enough means it was not pulled.
+    const readSoFar = inactive.reduce((sum, pool) => sum + (pool.idleCounterpartUsd ?? 0), 0);
+    const couldBePulled = idleUsd === null ? stronger(valueFloor(readSoFar, settings.exitFloors)) : null;
+    if (couldBePulled) possibleFloor = { minScore: couldBePulled.minScore, reason: couldBePulled.reason };
   }
   return finding('exitLiquidity', settings, {
     level,
@@ -310,6 +318,7 @@ function exitLiquidity(ctx: RuleContext): Finding {
     },
     sources,
     notes,
+    possibleFloor,
   });
 }
 

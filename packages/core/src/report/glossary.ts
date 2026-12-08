@@ -173,6 +173,8 @@ export interface RuleWording {
     lowerBoundPartial: (pools: string) => string;
     /** The trusted side left in the pools not traded in the last 24 hours (never counted as exit liquidity). */
     idleLeft: (amount: string) => string;
+    /** What is left in the idle pools could not all be read: it may have been pulled. */
+    idleUnknown: (top: string) => string;
     /** CoinGecko lists no trading pool for the token at all. */
     noPools: string;
     noTrustedPair: (trustedQuotes: string) => string;
@@ -529,6 +531,8 @@ const TR: ReportWording = {
       lowerBoundPartial: (pools) =>
         `Verisi gelmeyen havuz sayısı: ${pools}; bu yüzden değer bir alt sınırdır.`,
       idleLeft: (amount) => `Son 24 saatte işlem görmeyen bu havuzlarda güvenilir tarafta kalan toplam: ${amount}.`,
+      idleUnknown: (top) =>
+        `Bu havuzlarda kalan paranın hepsi okunamadı; likidite çekilmiş olabilir. Bu yüzden skorun üst sınırı: ${top}.`,
       noPools:
         "CoinGecko, izlediği DEX'lerde bu token için hiçbir işlem havuzu listelemiyor; token'ı satabileceğin bir yer görünmüyor.",
       noTrustedPair: (trustedQuotes) =>
@@ -618,8 +622,7 @@ const TR: ReportWording = {
     noTrustedExit: "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin bir havuz bulunamadı",
     noActiveExit:
       "Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin havuzlarda son 24 saatte hiç işlem olmamış",
-    pulledIdle: (amount) =>
-      `Token'ı SOL veya USDC gibi güvenilir bir token'a satabileceğin havuzlarda kalan: ${amount}; son 24 saatte bu havuzlarda hiç işlem olmamış`,
+    pulledIdle: (amount) => `Satabileceğin havuzlarda kalan para: ${amount}. Son 24 saatte hiç işlem olmamış`,
     poolAge: (age) => `Token yaşı: en az ${age}`,
     mintAuthorityOpen: 'Yeni token basma yetkisi açık: bu yetkiyi tutan kişi istediği zaman yeni token basabilir',
     freezeAuthorityOpen: "Dondurma yetkisi açık: bu yetkiyi tutan kişi cüzdanındaki token'ları dondurabilir",
@@ -803,6 +806,8 @@ const EN: ReportWording = {
       lowerBoundScan: (pools) => `Pools scanned: ${pools}; more pools with trades are listed, so this is a lower bound.`,
       lowerBoundPartial: (pools) => `Pools without data: ${pools}, so this is a lower bound.`,
       idleLeft: (amount) => `Left on the trusted side of these pools, not traded in the last 24 hours: ${amount} in all.`,
+      idleUnknown: (top) =>
+        `Not all of the money left in these pools could be read, so the liquidity may have been pulled: the score could be up to ${top}.`,
       noPools: 'CoinGecko lists no trading pool for this token on the DEXes it tracks, so there is nowhere to sell it.',
       noTrustedPair: (trustedQuotes) =>
         `No pool pairs it with a trusted token (${trustedQuotes}); there is no visible way to sell it ` +
@@ -884,8 +889,7 @@ const EN: ReportWording = {
     noTrustedExit: 'No pool was found where you could sell the token for a trusted token such as SOL or USDC',
     noActiveExit:
       'There were no trades in the last 24 hours in the pools where you could sell the token for a trusted token such as SOL or USDC',
-    pulledIdle: (amount) =>
-      `Left in the pools where you could sell the token for a trusted token such as SOL or USDC: ${amount}, and none of them was traded in the last 24 hours`,
+    pulledIdle: (amount) => `Money left in the pools you could sell into: ${amount}. No trades in the last 24 hours`,
     poolAge: (age) => `Token age: at least ${age}`,
     mintAuthorityOpen: 'Minting is still open: whoever holds that right can create new tokens at any time',
     freezeAuthorityOpen: 'Freezing is still possible: whoever holds that right can freeze the tokens in your wallet',

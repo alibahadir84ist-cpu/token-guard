@@ -768,6 +768,7 @@ function knownLines(finding: Finding, context: Context): Lines {
       // What is left in pools that stopped trading: it tells pulled liquidity from idle pools.
       const idle = measured('idleExitLiquidityUsd');
       if (idle !== null && noActiveExit(finding)) details.push(rules.exitLiquidity.idleLeft(format.usd(idle)));
+      if (finding.possibleFloor) details.push(rules.exitLiquidity.idleUnknown(format.integer(finding.possibleFloor.minScore)));
       const reference = text('referencePoolName');
       if (reference) details.push(rules.exitLiquidity.referencePool(reference));
       const scanned = numberParam(scan, 'poolsScanned');

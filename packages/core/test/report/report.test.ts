@@ -271,6 +271,16 @@ describe('summary: verdict', () => {
     );
   });
 
+  it.each(REPORT_LANGUAGES)('says the liquidity may have been pulled when the idle pools could not all be read (%s)', (language) => {
+    const unread = assess(
+      poolSections([{ address: 'DEAD', volume: '0', exitUsd: '0.5' }], { composition: unavailable<never>('pools-multi', 'rate_limited') }),
+    );
+    expect(unread).toMatchObject({ score: 60, range: { max: 80 } });
+    const report = buildReport(unread, language);
+    expect(itemOf(report, 'exitLiquidity')?.details).toContain(REPORT_TEXT[language].rules.exitLiquidity.idleUnknown('80'));
+    expect(report.summary.verdict).toContain(pick(language, 'eksik veriyle üst sınır 80', 'up to 80 with the missing data'));
+  });
+
   it.each(REPORT_LANGUAGES)('words "no trades in the last 24 hours" as a known value, never as unknown (%s)', (language) => {
     const idle = assess({ ...poolSections([{ address: 'DEAD', volume: '0', exitUsd: '900000' }]), tokenTrades: trades([]) });
     const report = buildReport(idle, language);
