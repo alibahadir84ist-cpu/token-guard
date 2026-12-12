@@ -127,7 +127,21 @@ describe('App', () => {
   it('marks the box valid and shows no field error on a first visit', () => {
     expect(english).toContain('aria-invalid="false"');
     expect(english).not.toContain('field-error');
-    expect(english).not.toContain('page-foot');
+  });
+
+  it('always credits CoinGecko at the page foot; the disclaimer there only while no label is shown', () => {
+    const attribution =
+      '<a href="https://www.coingecko.com" target="_blank" rel="noopener noreferrer">Data provided by CoinGecko</a>';
+    for (const [page, disclaimer] of [
+      [english, 'This is a security tool, not investment advice.'],
+      [turkish, 'Bu bir güvenlik aracıdır, yatırım tavsiyesi değildir.'],
+    ] as const) {
+      // The example label carries both lines under its data, and the page foot credits CoinGecko again.
+      const foot = page.slice(page.indexOf('<footer class="page-foot">'));
+      expect(foot).toContain(attribution);
+      expect(foot).not.toContain(disclaimer);
+      expect(page.slice(0, page.indexOf('<footer class="page-foot">'))).toContain(attribution);
+    }
   });
 
   it('opts the page out of browser machine translation and dark mode: it has its own switch and palette', () => {

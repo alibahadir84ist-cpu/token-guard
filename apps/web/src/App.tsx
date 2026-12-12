@@ -495,17 +495,17 @@ export function App({ initialLanguage = 'en', initialLimitedMode = false, initia
         </section>
       </main>
 
-      {/* A label ends with these two lines itself; the page repeats them only while no label is shown. */}
-      {!showsLabel && (
-        <footer className="page-foot">
-          <p>
-            <a href={COINGECKO_ATTRIBUTION.url} target="_blank" rel="noopener noreferrer">
-              {COINGECKO_ATTRIBUTION.text}
-            </a>
-          </p>
-          <p>{DISCLAIMER_TEXT[language]}</p>
-        </footer>
-      )}
+      {/* The page always credits CoinGecko at its foot (brand.coingecko.com attribution guide), as the
+          label and the strip do under their data. The disclaimer ends a label itself, so the page
+          repeats it only while no label is shown. */}
+      <footer className="page-foot">
+        <p>
+          <a href={COINGECKO_ATTRIBUTION.url} target="_blank" rel="noopener noreferrer">
+            {COINGECKO_ATTRIBUTION.text}
+          </a>
+        </p>
+        {!showsLabel && <p>{DISCLAIMER_TEXT[language]}</p>}
+      </footer>
     </div>
   );
 }

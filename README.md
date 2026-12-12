@@ -8,6 +8,8 @@ A security assistant for Solana tokens. You enter a token address. The app compu
 
 **[token-guard-btga.onrender.com](https://token-guard-btga.onrender.com)**
 
+**Demo video:** [youtu.be/c6yV3Voecxc](https://youtu.be/c6yV3Voecxc)
+
 It runs on a free hosting plan that sleeps after 15 minutes without visitors, so the first visit after a quiet spell can take about a minute to open. After that, a check takes a few seconds.
 
 ## Features
@@ -99,6 +101,23 @@ It also runs without a key. In that case **limited mode** kicks in, and every ou
 - Errors: `{ "error": { "code", "message" } }` with the codes `invalid_address` (400), `not_a_token` (422: the address holds no token mint; with `"looksLikeWallet": true` when it is a wallet, which the page offers to scan), `not_a_wallet` (422: a scan was asked for a token mint), `scan_unavailable` (503: no `SOLANA_RPC_URL`), `wallet_unreadable` (502: Solana RPC did not give the token accounts), `rate_limited` (429, `Retry-After`), `not_found` (404), `bad_request` (400) and `internal_error` (500).
 - Each client IP can start `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, counted apart, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans a minute (default 1). Behind a reverse proxy the client IP is read from `X-Forwarded-For`, trusting `TRUST_PROXY_HOPS` proxies (3 on Render, set in `render.yaml`; 1 by default in production; 0 in development, where the header is ignored).
 - Upstream, the server makes at most `COINGECKO_RATE_LIMIT_PER_MIN` CoinGecko calls a minute (default 400 with a key, from the config) and `SOLANA_RPC_RPS` Solana RPC requests a second (default 8, under the Helius free plan's 10); an HTTP 429 from Solana RPC is retried once after a short wait.
+
+## How CoinGecko API is used
+
+Every check calls the CoinGecko onchain API (network `solana`) from the API server, with the paid key in the `x-cg-pro-api-key` header; the browser never calls CoinGecko and never sees the key. Each row of the "Token Facts" label names the endpoint and fields it came from. The full map, with every caveat, is [docs/endpoints.md](docs/endpoints.md).
+
+| Endpoint | Fields used | Row on the label |
+| - | - | - |
+| `GET /onchain/networks/solana/tokens/{address}/pools` (top pools, walked page by page until the active pools end) | `relationships.base_token` / `quote_token`, `volume_usd.h24`, `pool_created_at`, `transactions.h24.buys` / `sells`, `price_change_percentage.h24`, `community_sus_report` | Exit liquidity (which pools count), Token age, Sells, last 24 hours, 24h price change, Community reports |
+| `GET /onchain/networks/solana/pools/multi/{addresses}?include_composition=true` | `base_token_liquidity_usd` / `quote_token_liquidity_usd` (only the trusted side: SOL, USDC, USDT, liquid staking SOL) | Exit liquidity, Volume vs. exit liquidity |
+| `GET /onchain/networks/solana/tokens/{address}/info` | `name`, `symbol`, `mint_authority`, `freeze_authority`, `gt_verified`, `gt_score`, `gt_score_details`, `holders.distribution_percentage.top_10`, `coingecko_coin_id` | Token line, Minting right, Freezing right, Top 10 wallets, GeckoTerminal trust score, Low GeckoTerminal sub-scores |
+| `GET /onchain/networks/solana/tokens/{address}/top_holders` | `holders[].percentage` (when token info has no top 10 share) | Top 10 wallets |
+| `GET /onchain/networks/solana/tokens/{address}/trades?trading_period=1d` | `from_token_address`, `to_token_address`, `volume_in_usd`, `block_timestamp`, `is_anomalous` | Sells, recent trades |
+| `GET /onchain/networks/solana/tokens/{address}` | `name`, `symbol` (when token info has none) | Token line |
+| `GET /coins/{id}` | `categories` (only for a listed token whose authority is open or that has a permanent delegate) | Minting right, Freezing right, Token extensions: an open authority on a verified stablecoin or wrapped token is a note, not a risk |
+| `GET /onchain/simple/networks/solana/token_price/{addresses}` | `token_prices` (wallet scan only, to pick the largest holdings; never part of a score) | Wallet Facts strip: which tokens are checked |
+
+Requests are cached for 60 seconds and paced under the plan's limit (400 calls a minute by default). Without a key the app runs in a clearly marked **limited mode** on the public API. Wherever CoinGecko data is shown (under every label, under the wallet strip and at the foot of the page) it says "Data provided by [CoinGecko](https://www.coingecko.com)", as the [attribution guide](https://brand.coingecko.com/resources/attribution-guide) asks.
 
 ## How Solana is used
 
