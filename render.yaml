@@ -21,6 +21,10 @@ services:
         sync: false
       - key: SOLANA_RPC_URL
         sync: false
+      # Proxies in front of the server, measured with /api/debug/ip (2026-12-12): X-Forwarded-For
+      # reads "client, Cloudflare, Render's internal proxy", so the client is 3 hops away.
+      - key: TRUST_PROXY_HOPS
+        value: "3"
       # Requests per second to Solana RPC (Helius free plan: 10). Default 8 when unset.
       - key: SOLANA_RPC_RPS
         value: "8"

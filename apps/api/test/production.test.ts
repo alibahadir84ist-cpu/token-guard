@@ -1,6 +1,6 @@
 /**
  * The production setup on Render: the web build from the same address as the API, the client IP
- * behind Render's proxy for the rate limits, no CORS, and a health check that touches nothing outside.
+ * behind the host's proxies for the rate limits, no CORS, and a health check that touches nothing outside.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -169,6 +169,13 @@ describe('GET /api/debug/ip for measuring the proxy chain (DEBUG_IP=1)', () => {
     // One trusted hop: the last entry, the one the proxy appended, is the client.
     expect(await answer.json()).toEqual({ ip: '203.0.113.1', ips: ['203.0.113.1'], xForwardedFor: forwarded, trustProxyHops: 1 });
     expect(logger.lines).toEqual([]);
+  });
+
+  it('finds the client 3 hops away behind Cloudflare and Render\'s internal proxy (measured on Render)', async () => {
+    const chain = '203.0.113.9, 104.16.0.1, 10.0.0.2';
+    const base = await serve({ trustProxyHops: 3, debugIp: true });
+    const body = (await (await fetch(`${base}/api/debug/ip`, { headers: { 'x-forwarded-for': chain } })).json()) as { ip: string };
+    expect(body.ip).toBe('203.0.113.9');
   });
 
   it('shows the socket address and an empty list when no proxy is trusted', async () => {

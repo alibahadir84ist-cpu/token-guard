@@ -6,9 +6,10 @@ export const DEFAULT_CHECKS_PER_MINUTE = 10;
 /** Wallet scans one client IP may start per minute (config.ts, `walletScan.scansPerMinute`). */
 export const DEFAULT_SCANS_PER_MINUTE = RISK_CONFIG.walletScan.scansPerMinute;
 /**
- * Proxies in front of the server whose X-Forwarded-For entry Express trusts. In production, Render's
- * load balancer is one. In development there is none: trusting the header there would let any client
- * pick its own IP for the rate limits.
+ * Proxies in front of the server whose X-Forwarded-For entry Express trusts, when TRUST_PROXY_HOPS is
+ * not set: one in production. Render needs 3 (Cloudflare and its internal proxy, measured with
+ * DEBUG_IP), which render.yaml sets. In development there is none: trusting the header there would let
+ * any client pick its own IP for the rate limits.
  */
 export const DEFAULT_TRUST_PROXY_HOPS = { production: 1, development: 0 } as const;
 

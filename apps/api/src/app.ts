@@ -107,7 +107,7 @@ export function createApp(options: AppOptions): Express {
 
   const app = express();
   app.disable('x-powered-by');
-  // Behind a proxy (Render's load balancer) the socket address is the proxy's: the rate limits key on
+  // Behind proxies (on Render: Cloudflare and Render's internal proxy) the socket address is a proxy's: the rate limits key on
   // the client IP the trusted proxy appended to X-Forwarded-For. Without one the header is ignored.
   const trustProxyHops = options.trustProxyHops ?? 0;
   if (trustProxyHops > 0) app.set('trust proxy', trustProxyHops);
