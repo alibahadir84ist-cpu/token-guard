@@ -201,7 +201,7 @@ token-guard/
   - `rate_limited` (429, with `Retry-After`);
   - `not_found` (404) and `bad_request` (400, e.g. a malformed URL);
   - `internal_error` (500): the client gets no details; the server logs the error.
-- Rate limit: a fixed window per client IP, `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, apart from them, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans (default 1); `/api/health` is not limited. The CoinGecko client still paces the upstream calls on its own (`COINGECKO_RATE_LIMIT_PER_MIN`). The client IP comes from `X-Forwarded-For` through `TRUST_PROXY_HOPS` trusted proxies (`app.set('trust proxy', n)`): 1 in production (Render's proxy), 0 in development, where the header is ignored so a client cannot pick its own IP (tested in `apps/api/test/production.test.ts`).
+- Rate limit: a fixed window per client IP, `API_RATE_LIMIT_PER_MIN` checks a minute (default 10) and, apart from them, `API_SCAN_RATE_LIMIT_PER_MIN` wallet scans (default 1); `/api/health` is not limited. The CoinGecko client still paces the upstream calls on its own (`COINGECKO_RATE_LIMIT_PER_MIN`). The client IP comes from `X-Forwarded-For` through `TRUST_PROXY_HOPS` trusted proxies (`app.set('trust proxy', n)`): 1 in production (Render's proxy), 0 in development, where the header is ignored so a client cannot pick its own IP (tested in `apps/api/test/production.test.ts`). To measure the hops on a host, `DEBUG_IP=1` adds the temporary `GET /api/debug/ip` (`req.ip`, `req.ips`, the raw `X-Forwarded-For` and the hop count; it logs nothing and is never rate limited); without it the route does not exist (404).
 - Solana RPC has one request budget per server (`solanaRpc` in `config.ts`): `SOLANA_RPC_RPS` requests a second (default 8, under the Helius free plan's 10), shared by checks and scans. An HTTP 429 is retried once after `Retry-After` (capped at `maxRetryAfterMs`; `retryAfterMs` when the header is missing or invalid); a second 429 is `rate_limited`. The URL never reaches the error.
 - The server wires Solana RPC (`SOLANA_RPC_URL`) into every check and every scan, and says at startup when it is missing (wallet scans are then unavailable). It logs one line per check (address, score, band, time) and never an env value; the startup lines name modes and numbers only. Every API answer has `Cache-Control: no-store`.
 - **Production** (`npm run build && npm start`; the build defines `__TOKEN_GUARD_PRODUCTION__`, NODE_ENV is not used): the server also serves `apps/web/dist` from the same address. A GET or HEAD for a path outside `/api` with no file extension gets `index.html` (`no-cache`); files under `/assets` (hashed) get `public, max-age=31536000, immutable`; a missing file and every unknown `/api` path are JSON 404s. No CORS headers at all: the page and the API share one origin. `/api/health` answers at once without calling anything outside (the host's health check). The server exits at startup when the web build is missing.
@@ -305,12 +305,12 @@ token-guard/
   - NIGHT re-recorded (8 Dec, 09:25 UTC: 80, "liquidity pulled", extensions "none", 100%) as the first-visit example; README screenshots retaken with their capture dates.
 
   Committed as "Token-2022 extension checks". *Approved (2026-12-08)*, with: unknown idle leftovers keep 60 but lift the top of the range to 80; the shorter summary sentence "Money left in the pools you could sell into: less than $1. No trades in the last 24 hours." / "Satabileceğin havuzlarda kalan para: 1 dolardan az. Son 24 saatte hiç işlem olmamış."
-- [ ] **Phase 7:** production build and Render blueprint (the user's spec, 2026-12-08).
+- [x] **Phase 7:** production build and Render blueprint (the user's spec, 2026-12-08).
   - API: the web build from the same address (fallback to `index.html` outside `/api`, a year's cache for `/assets`), `PORT` first, `trust proxy` 1 in production, no CORS, a health check that calls nothing outside;
   - core: a Solana RPC request budget (`SOLANA_RPC_RPS`, default 8) and one retry on HTTP 429;
   - root `npm run build` (core typecheck, API bundle with Vite, web) and `npm start`; `render.yaml` (free, Frankfurt, Node 26.13.1, keys `sync: false`);
   - README "Live demo" (link to come) and "Run locally";
   - tried locally with `npm run build && npm start` in the browser: the NIGHT example and a live NIGHT check, Bonk, and the public 30-token wallet (25 / 25 checked, streamed).
 
-  *Waiting for the user's approval.*
+  Committed as "Phase 7: production build and Render blueprint". *Approved (2026-12-12)*, with: the proxy hops measured rather than guessed, through a temporary `GET /api/debug/ip` that exists only with `DEBUG_IP=1` (README "Deploying on Render").
 - Out of scope: the LLM layer (the user's decision, 2026-12-06).

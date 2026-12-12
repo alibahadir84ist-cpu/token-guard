@@ -15,6 +15,7 @@ describe('apiSettingsFromEnv', () => {
       checksPerMinute: DEFAULT_CHECKS_PER_MINUTE,
       scansPerMinute: DEFAULT_SCANS_PER_MINUTE,
       trustProxyHops: 0,
+      debugIp: false,
     });
     expect(DEFAULT_API_PORT).toBe(8787);
     // The scan limit's default lives in config.ts with the rest of the scan settings: one a minute.
@@ -25,7 +26,7 @@ describe('apiSettingsFromEnv', () => {
   it('reads API_PORT, API_RATE_LIMIT_PER_MIN and API_SCAN_RATE_LIMIT_PER_MIN', () => {
     expect(
       apiSettingsFromEnv({ API_PORT: '9000', API_RATE_LIMIT_PER_MIN: '3', API_SCAN_RATE_LIMIT_PER_MIN: '2' }),
-    ).toEqual({ port: 9000, checksPerMinute: 3, scansPerMinute: 2, trustProxyHops: 0 });
+    ).toEqual({ port: 9000, checksPerMinute: 3, scansPerMinute: 2, trustProxyHops: 0, debugIp: false });
   });
 
   it('takes the port from PORT (set by the host, e.g. Render) ahead of API_PORT', () => {
@@ -50,6 +51,12 @@ describe('apiSettingsFromEnv', () => {
       checksPerMinute: DEFAULT_CHECKS_PER_MINUTE,
       scansPerMinute: DEFAULT_SCANS_PER_MINUTE,
       trustProxyHops: 0,
+      debugIp: false,
     });
+  });
+
+  it('turns the debug IP route on only for DEBUG_IP=1 (or true, yes)', () => {
+    for (const value of ['1', 'true', 'YES', ' 1 ']) expect(apiSettingsFromEnv({ DEBUG_IP: value }).debugIp, value).toBe(true);
+    for (const value of [undefined, '', '0', 'no', 'false']) expect(apiSettingsFromEnv({ DEBUG_IP: value }).debugIp, String(value)).toBe(false);
   });
 });

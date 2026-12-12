@@ -150,6 +150,46 @@ describe('no CORS: the page and the API share one address', () => {
   });
 });
 
+describe('GET /api/debug/ip for measuring the proxy chain (DEBUG_IP=1)', () => {
+  const forwarded = '198.51.100.7, 203.0.113.1';
+
+  it('does not exist without DEBUG_IP: a JSON 404, never the page', async () => {
+    const base = await serve({ trustProxyHops: 1, webRoot });
+    const answer = await fetch(`${base}/api/debug/ip`, { headers: { 'x-forwarded-for': forwarded } });
+    expect(answer.status).toBe(404);
+    expect(await answer.json()).toMatchObject({ error: { code: 'not_found' } });
+  });
+
+  it('answers the client IP as Express reads it, the trusted entries and the raw header, and logs nothing', async () => {
+    const logger = collectingLogger();
+    const base = await serve({ trustProxyHops: 1, debugIp: true, logger });
+    const answer = await fetch(`${base}/api/debug/ip`, { headers: { 'x-forwarded-for': forwarded } });
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get('cache-control')).toBe('no-store');
+    // One trusted hop: the last entry, the one the proxy appended, is the client.
+    expect(await answer.json()).toEqual({ ip: '203.0.113.1', ips: ['203.0.113.1'], xForwardedFor: forwarded, trustProxyHops: 1 });
+    expect(logger.lines).toEqual([]);
+  });
+
+  it('shows the socket address and an empty list when no proxy is trusted', async () => {
+    const base = await serve({ debugIp: true });
+    const body = (await (await fetch(`${base}/api/debug/ip`, { headers: { 'x-forwarded-for': forwarded } })).json()) as {
+      ip: string;
+      ips: string[];
+      xForwardedFor: string;
+    };
+    expect(body.ip).toMatch(/127\.0\.0\.1|::1/);
+    expect(body.ips).toEqual([]);
+    expect(body.xForwardedFor).toBe(forwarded);
+  });
+
+  it('answers null for the header when there is none', async () => {
+    const base = await serve({ debugIp: true });
+    const body = (await (await fetch(`${base}/api/debug/ip`)).json()) as { xForwardedFor: string | null };
+    expect(body.xForwardedFor).toBeNull();
+  });
+});
+
 describe('GET /api/health for the host health check', () => {
   it('answers 200 at once, calls no checker and is never rate limited', async () => {
     const checker = idleChecker();

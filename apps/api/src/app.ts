@@ -71,6 +71,19 @@ export interface AppOptions {
    * for a year (their names carry a content hash); every other page path gets index.html. Null: API only.
    */
   webRoot?: string | null;
+  /**
+   * Adds the temporary GET /api/debug/ip route (DEBUG_IP=1), to measure how many proxies stand in
+   * front of the server on a host. Off by default: the route does not exist.
+   */
+  debugIp?: boolean;
+}
+
+/** What GET /api/debug/ip answers: the client IP as Express sees it, and the raw header behind it. */
+export interface DebugIpBody {
+  ip: string | null;
+  ips: string[];
+  xForwardedFor: string | null;
+  trustProxyHops: number;
 }
 
 /** Vite puts every hashed asset here; a changed file gets a new name, so it can be cached for good. */
@@ -112,6 +125,20 @@ export function createApp(options: AppOptions): Express {
     const body: HealthBody = { status: 'ok', limitedMode: checker.limitedMode };
     res.json(body);
   });
+
+  // Temporary: shows what the server reads as the client IP, so TRUST_PROXY_HOPS can be measured on
+  // the host instead of guessed. It logs nothing, and without DEBUG_IP the route does not exist (404).
+  if (options.debugIp) {
+    app.get('/api/debug/ip', (req, res) => {
+      const body: DebugIpBody = {
+        ip: req.ip ?? null,
+        ips: req.ips,
+        xForwardedFor: req.get('x-forwarded-for') ?? null,
+        trustProxyHops,
+      };
+      res.json(body);
+    });
+  }
 
   app.get('/api/check/:address', rateLimit(limiter), async (req, res) => {
     const param = req.params.address;

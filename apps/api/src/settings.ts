@@ -18,11 +18,13 @@ export interface ApiSettings {
   scansPerMinute: number;
   /** Express `trust proxy` hop count; 0 trusts no proxy (the socket address is the client IP). */
   trustProxyHops: number;
+  /** DEBUG_IP=1: the temporary GET /api/debug/ip route exists, to measure the proxy chain on a host. */
+  debugIp: boolean;
 }
 
 /**
  * Reads PORT (set by the host, e.g. Render; it wins over API_PORT), API_PORT, API_RATE_LIMIT_PER_MIN,
- * API_SCAN_RATE_LIMIT_PER_MIN and TRUST_PROXY_HOPS. A value that is not a whole number in range falls
+ * API_SCAN_RATE_LIMIT_PER_MIN, TRUST_PROXY_HOPS and DEBUG_IP (1, true or yes). A value that is not a whole number in range falls
  * back to the default; server.ts prints the values in use at startup.
  */
 export function apiSettingsFromEnv(
@@ -36,6 +38,7 @@ export function apiSettingsFromEnv(
     trustProxyHops:
       wholeNumber(env.TRUST_PROXY_HOPS) ??
       (production ? DEFAULT_TRUST_PROXY_HOPS.production : DEFAULT_TRUST_PROXY_HOPS.development),
+    debugIp: /^(?:1|true|yes)$/i.test(env.DEBUG_IP?.trim() ?? ''),
   };
 }
 

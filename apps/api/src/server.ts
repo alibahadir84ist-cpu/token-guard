@@ -22,7 +22,7 @@ loadRootEnv(import.meta.dirname);
 // live in process.env. Only modes and numbers are printed.
 const client = createClientFromEnv();
 const solanaRpc = createSolanaRpcFromEnv();
-const { port, checksPerMinute, scansPerMinute, trustProxyHops } = apiSettingsFromEnv(process.env, { production });
+const { port, checksPerMinute, scansPerMinute, trustProxyHops, debugIp } = apiSettingsFromEnv(process.env, { production });
 const rateSource = rateLimitFromEnv() === undefined ? 'default' : 'from COINGECKO_RATE_LIMIT_PER_MIN';
 const rpcRateSource = solanaRpcRpsFromEnv() === undefined ? 'default' : 'from SOLANA_RPC_RPS';
 
@@ -43,6 +43,7 @@ const app = createApp({
   scansPerMinute,
   trustProxyHops,
   webRoot,
+  debugIp,
 });
 app.listen(port, (error) => {
   if (error) throw error;
@@ -56,6 +57,9 @@ app.listen(port, (error) => {
   const proxies =
     trustProxyHops === 0 ? 'no proxy trusted' : `client IP from X-Forwarded-For, ${trustProxyHops} trusted proxy hop(s)`;
   console.log(`Rate limit: ${checks} and ${scans} per minute per client IP (${proxies}).`);
+  if (debugIp) {
+    console.warn('!! DEBUG_IP is set: GET /api/debug/ip shows the client IP as the server reads it. Remove DEBUG_IP after the proxy check.');
+  }
   if (client.mode === 'keyless') {
     // Limited mode must never kick in silently.
     console.warn(
